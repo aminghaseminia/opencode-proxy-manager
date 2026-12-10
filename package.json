@@ -20,6 +20,7 @@
     "test": "npx -y bun@1.4.4 test",
     "test:unit": "npx -y bun@1.4.4 test test/unit",
     "test:integration": "npx -y bun@1.4.4 test test/integration",
+    "test:e2e": "node test/e2e/run.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
