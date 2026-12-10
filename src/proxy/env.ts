@@ -13,7 +13,7 @@ const NO_PROXY_KEYS = ["NO_PROXY", "no_proxy"] as const
 
 const TRACKED_KEYS = [...PROXY_KEYS, ...NO_PROXY_KEYS] as const
 
-export const LOOPBACK_NO_PROXY = ["127.0.0.1", "localhost", "::1"] as const
+export const LOOPBACK_NO_PROXY = ["127.0.0.1", "localhost", "::1", "[::1]"] as const
 
 type EnvRecord = Record<string, string | undefined>
 type EnvSnapshot = Record<string, string | undefined>

@@ -29,7 +29,7 @@ describe("ProxyEnvironment", () => {
     env.apply("http://127.0.0.1:4567", "extra.test")
 
     expect(vars.NO_PROXY).toBe(
-      "corp.test,vendor.test,legacy.test,extra.test,127.0.0.1,localhost,::1",
+      "corp.test,vendor.test,legacy.test,extra.test,127.0.0.1,localhost,::1,[::1]",
     )
     expect(vars.no_proxy).toBe(vars.NO_PROXY)
   })
@@ -39,7 +39,7 @@ describe("ProxyEnvironment", () => {
     const env = new ProxyEnvironment(vars)
     env.apply("http://127.0.0.1:4567", "")
 
-    expect(vars.NO_PROXY).toBe("127.0.0.1,localhost,::1")
+    expect(vars.NO_PROXY).toBe("127.0.0.1,localhost,::1,[::1]")
   })
 
   test("deduplicates no-proxy entries case-insensitively", () => {
@@ -48,7 +48,7 @@ describe("ProxyEnvironment", () => {
     env.apply("http://127.0.0.1:4567", " example.com , 127.0.0.1 ")
 
     const entries = (vars.NO_PROXY ?? "").split(",")
-    expect(entries).toEqual(["EXAMPLE.com", "localhost", "127.0.0.1", "::1"])
+    expect(entries).toEqual(["EXAMPLE.com", "localhost", "127.0.0.1", "::1", "[::1]"])
   })
 
   test("clear removes proxy variables but restores the captured no-proxy list", () => {
