@@ -29,6 +29,19 @@ function slot(): Slot {
   return (globals[MANAGER_SLOT] ??= {})
 }
 
+// Acquire and release are process-wide and asynchronous. Serialize them so an
+// acquire cannot observe a slot that a concurrent last release is disposing.
+let queue: Promise<unknown> = Promise.resolve()
+
+function serial<Value>(task: () => Promise<Value>): Promise<Value> {
+  const run = queue.then(task, task)
+  queue = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  return run
+}
+
 export interface AcquireOptions {
   /** Storage of the current plugin instance. */
   storage: StorageLike
@@ -60,21 +73,23 @@ async function defaultHealthy(manager: ProxyManagerService): Promise<boolean> {
  * If a previously created manager is unhealthy (for example a failed reload),
  * it is disposed and recreated instead of reusing a broken bridge.
  */
-export async function acquireSharedManager(options: AcquireOptions): Promise<ManagerLease> {
-  const state = await getOrCreate(options)
-  state.storage.replace(options.storage)
-  state.refs += 1
-  options.debug?.(`proxy manager lease acquired (refs=${state.refs})`)
+export function acquireSharedManager(options: AcquireOptions): Promise<ManagerLease> {
+  return serial(async () => {
+    const state = await getOrCreate(options)
+    state.storage.replace(options.storage)
+    state.refs += 1
+    options.debug?.(`proxy manager lease acquired (refs=${state.refs})`)
 
-  let released = false
-  return {
-    state,
-    async release() {
-      if (released) return
-      released = true
-      await releaseShared(state, options)
-    },
-  }
+    let released = false
+    return {
+      state,
+      async release() {
+        if (released) return
+        released = true
+        await serial(() => releaseShared(state, options))
+      },
+    }
+  })
 }
 
 async function getOrCreate(options: AcquireOptions): Promise<SharedManagerState> {
