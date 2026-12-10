@@ -55,6 +55,18 @@ describe("resolveProxyRef", () => {
     assert.throws(() => requireProxyRef(proxies, "missing"), /Proxy not found: missing/)
     assert.throws(() => requireProxyRef(proxies, ""), /Proxy not found: \(empty reference\)/)
   })
+
+  it("does not leak credentials from an unresolved URL reference", () => {
+    assert.throws(
+      () => requireProxyRef([], "socks5://user:secret@127.0.0.1:1080"),
+      (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.doesNotMatch(error.message, /secret/)
+        assert.match(error.message, /socks5:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:1080/)
+        return true
+      },
+    )
+  })
 })
 
 describe("normalizeProxyURL", () => {

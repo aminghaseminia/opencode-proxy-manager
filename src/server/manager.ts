@@ -8,6 +8,14 @@ import { normalizeProxyURL } from "./url.js"
 
 type Callable = (...args: unknown[]) => unknown
 
+function normalizeInputURL(input: string): string {
+  try {
+    return normalizeProxyURL(input).toString()
+  } catch (error) {
+    throw new Error(redactCredentials(error instanceof Error ? error.message : String(error)))
+  }
+}
+
 /**
  * Build the stable status shape from persisted state. Used by the manager
  * adapter and by the degraded read-only manager.
@@ -284,7 +292,7 @@ export function adaptManager(raw: unknown, store: StoreLike): ProxyManagerServic
 
     async add(input) {
       const add = requireMethod("add")
-      const url = normalizeProxyURL(input.url).toString()
+      const url = normalizeInputURL(input.url)
       const result =
         add.length >= 2
           ? await add.call(target, input.name, url, input.use)
@@ -299,7 +307,7 @@ export function adaptManager(raw: unknown, store: StoreLike): ProxyManagerServic
       const update = requireMethod("update")
       const patch: Record<string, string> = {}
       if (input.name !== undefined) patch.name = input.name
-      if (input.url !== undefined) patch.url = normalizeProxyURL(input.url).toString()
+      if (input.url !== undefined) patch.url = normalizeInputURL(input.url)
       const normalized = { ...input, ...patch }
       const result =
         update.length >= 2

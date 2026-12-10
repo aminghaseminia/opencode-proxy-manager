@@ -1,4 +1,5 @@
 import type { ProxyEntry } from "../proxy/types.js"
+import { redactCredentials } from "./format.js"
 import { normalizeProxyURL } from "./url.js"
 
 /**
@@ -41,6 +42,10 @@ function stripTrailingSlash(value: string): string {
 /** Resolve a reference or throw the error used by the RPC and tools. */
 export function requireProxyRef(proxies: readonly ProxyEntry[], ref: string): ProxyEntry {
   const proxy = resolveProxyRef(proxies, ref)
-  if (!proxy) throw new Error(`Proxy not found: ${ref.trim() || "(empty reference)"}`)
+  if (!proxy) {
+    // Never echo a URL reference: it may carry credentials.
+    const value = redactCredentials(ref.trim() || "(empty reference)")
+    throw new Error(`Proxy not found: ${value}`)
+  }
   return proxy
 }
