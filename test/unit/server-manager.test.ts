@@ -179,4 +179,13 @@ describe("parsePluginOptions", () => {
     assert.equal(warnings.length, 2)
     assert.ok(warnings.every((warning) => !warning.includes("s3cret")))
   })
+
+  it("normalizes an authority-only SOCKS active URL", () => {
+    const options = parsePluginOptions({
+      proxies: [{ url: "socks5://127.0.0.1:1080" }],
+      active: "socks5://127.0.0.1:1080",
+    })
+    assert.equal(options.proxies?.[0]?.url, "socks5://127.0.0.1:1080/")
+    assert.equal(options.active, "socks5://127.0.0.1:1080/")
+  })
 })

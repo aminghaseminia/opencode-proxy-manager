@@ -37,7 +37,15 @@ export function parsePluginOptions(
     }
   }
 
-  const active = typeof options.active === "string" && options.active.trim() ? options.active.trim() : undefined
+  let active = typeof options.active === "string" && options.active.trim() ? options.active.trim() : undefined
+  if (active && /^[a-z][a-z0-9+.-]*:\/\//i.test(active)) {
+    try {
+      // The manager matches the active option by id, name or normalized URL.
+      active = normalizeProxyURL(active).toString()
+    } catch {
+      // Leave the value unchanged; it may be a name that happens to look like a URL.
+    }
+  }
   const noProxy = typeof options.noProxy === "string" ? options.noProxy : undefined
   const probe = typeof options.probe === "string" && options.probe.trim() ? options.probe.trim() : undefined
 
