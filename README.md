@@ -7,9 +7,11 @@ the TUI or from an agent chat without restarting OpenCode.
 
 The plugin works at the network layer. It points OpenCode at a small,
 authenticated loopback proxy (the **bridge**), and the bridge forwards each
-connection through the proxy you selected. That is why it covers every provider
-and every model request, including streaming and WebSocket-over-TLS (WSS)
-traffic, without per-provider configuration.
+connection through the proxy you selected. Because Bun's native WebSocket client
+ignores proxy variables, the plugin also forces every provider to HTTP transport
+by default (`forceHttpTransport`), so model traffic cannot bypass the proxy
+through WebSocket. WSS over a `CONNECT` tunnel remains supported by the bridge
+for clients that honor proxy settings.
 
 > Local plugin, installed from a checkout. OpenCode v2.2 or newer with its
 > Bun-based server is required. See [Requirements](#requirements).
@@ -22,6 +24,7 @@ traffic, without per-provider configuration.
 - [Quick start](#quick-start)
 - [Supported proxy schemes](#supported-proxy-schemes)
 - [How enable, disable and switch work](#how-enable-disable-and-switch-work)
+- [WebSocket transport](#websocket-transport)
 - [TUI usage](#tui-usage)
 - [Agent tools](#agent-tools)
 - [Plugin options](#plugin-options)
@@ -56,41 +59,53 @@ OpenCode or configuring each provider separately.
 - Use `http://`, `https://`, `socks5://` and `socks5h://` upstreams, with
   credentials in the URL.
 - Keep local model servers direct by listing them in `NO_PROXY`.
+- Prevent provider WebSocket transports from bypassing the proxy: HTTP
+  transport is forced by default, with an opt-out.
 - Test a proxy against a `host:port` target before routing traffic through it.
 - Manage everything from `/proxy`, the command palette, or the `proxy_*` agent
   tools.
 - Change routes while a response is streaming: new requests use the new route,
-  in-flight streams finish on the old one.
+  and the old bridge drains for up to 30 seconds so in-flight streams can
+  finish.
 
 ## Requirements
 
 | Requirement | Details |
 | --- | --- |
 | OpenCode | v2.2.0 or newer. Check with `opencode --version`. |
-| Server runtime | The Bun-based OpenCode server. Live switching relies on Bun reading the proxy variables per request. |
+| Server runtime | The Bun-based OpenCode server for live switching. Node builds load the plugin in read-only mode. |
 | Node.js | Node 20 or newer for `scripts/install-local.sh --write`/`--remove` and for development. Not needed to run the plugin itself. |
+| Runtime dependencies | None required at runtime. All SDK imports are type-only; `node_modules` is not needed to run the plugin. |
 | Shell | The installer is a POSIX `sh` script (macOS and Linux). On Windows, edit `opencode.json` by hand. |
 
 ### Node build note
 
-The plugin is developed and tested against OpenCode's Bun server. A Node-based
-server build does not have the same per-request environment behavior. If you run
-one, set the proxy environment before the process starts and treat live
-switching and the SOCKS5 bridge as unsupported.
+The plugin loads on a Node-based server, but it does not try to reconfigure
+Node's startup-only proxy handling. It does **not** mutate `process.env` and
+registers a read-only manager. `proxy_status` and `proxy_list` work, so you can
+see the saved state, but mutations fail and `proxy_test` returns this error:
+
+```text
+Proxy manager is unavailable: Live proxy switching requires the Bun-based OpenCode server (Node builds are not supported).
+```
+
+`proxy_status` reports the shorter reason in `lastError`:
+
+```text
+Live proxy switching requires the Bun-based OpenCode server (Node builds are not supported).
+```
+
+Use a Bun-based OpenCode server for live switching. There is no supported
+Node-build fallback that changes proxy routing at runtime.
 
 ## Quick start
 
-### 1. Install dependencies
+### 1. Check the checkout
 
-From the plugin checkout:
-
-```bash
-cd /path/to/opencode-proxy-manager
-npm install --omit=dev
-```
-
-This installs the plugin's runtime dependency. There is no build step: the
-plugin ships TypeScript source and OpenCode loads it directly.
+The plugin has **no runtime npm imports**. Every `@opencode/plugin` import is
+type-only, so OpenCode loads the plugin from `src/` and `package.json` alone.
+There is no install step for runtime and no build step. Dependency installation
+is only for development, type checking and tests (see [Development](#development)).
 
 ### 2. Preview the configuration change
 
@@ -161,8 +176,9 @@ ask the agent to call `proxy_status`.
 `CONNECT` tunnel.
 
 A bare `host:port` is treated as `http://host:port`. `web://host:port` is
-accepted as an alias for `http://`. URLs must not contain a path, query or
-fragment.
+accepted as an alias for `http://`. `socks5://host:port` and
+`socks5h://host:port` are accepted with or without a trailing slash. URLs must
+not contain a path, query or fragment.
 
 ### Credentials
 
@@ -200,19 +216,29 @@ restarts.
 | **Add** | Stores a proxy entry. It does not change routing unless you enable it. |
 | **Use / switch** | Makes an entry active and starts routing new requests through it. |
 | **Enable** | Starts routing through the active entry. With a reference (ID, name or URL), selects that entry first. |
-| **Disable** | Stops routing through the bridge, clears the proxy environment variables and restores the `NO_PROXY` value captured at startup. The proxy list and active selection remain. |
-| **Remove** | Deletes an entry. If it was active, routing is disabled. |
-| **Test** | Opens a connection through the selected proxy to the probe target without changing the active route. |
+| **Disable** | Deactivates the manager and restores the exact environment OpenCode started with. That may be a direct connection or a system/corporate proxy. The proxy list and active selection remain. |
+| **Remove** | Deletes an entry. If it was active, the manager first disables proxying and restores the startup environment. |
+| **Test** | Opens a `CONNECT` tunnel or SOCKS5 handshake through the selected proxy to the probe target without changing the active route. |
 
 When the active proxy changes, the bridge restarts on a new loopback port. This
 is deliberate: Bun's connection pool cannot reuse a connection that was
 established through the previous route.
 
 - **New requests** use the new route immediately.
-- **In-flight streams** continue on the old route until they finish.
+- **In-flight streams** keep the old bridge for up to **30 seconds** while they
+  finish. After the grace period, the old bridge and its remaining connections
+  are force-closed. A stream that needs longer than 30 seconds is interrupted.
+- **Disable** restores the startup environment first, then lets the old bridge
+  drain for up to 30 seconds. New requests follow the startup route (direct or a
+  system proxy) while existing streams finish on the old bridge.
 - If a new bridge cannot start, the manager restores the previous working route
   and reports the failure in `lastError` instead of pointing OpenCode at a dead
   port.
+
+"Disabled" does **not** mean "force direct". It means the plugin is no longer
+routing through its bridge, and the exact proxy variables captured at startup
+are back in effect. If OpenCode started behind a corporate proxy, that proxy is
+restored too.
 
 ### Every provider, including local servers
 
@@ -225,6 +251,33 @@ in `NO_PROXY`, so the default Ollama, LM Studio and vLLM endpoints are bypassed
 automatically. For a LAN or Docker host, add its hostname (for example
 `host.docker.internal`) to `NO_PROXY`. See
 [Local model servers](docs/usage.md#local-model-servers) for the common cases.
+
+## WebSocket transport
+
+Bun's native WebSocket client does not read `HTTP_PROXY` or `HTTPS_PROXY`. If a
+provider used native WebSocket transport, its model traffic would bypass the
+bridge entirely while the UI still reported the proxy as enabled.
+
+To prevent that, the plugin registers a provider transform while it is loaded.
+With `forceHttpTransport: true` (the default), it sets
+`settings.transport = "http"` on every provider. Providers then use HTTP fetch,
+which honors the proxy environment. The transform is in memory and is removed
+when the plugin unloads; it does not rewrite your `opencode.json`. It is tied to
+the plugin lifetime, not to the manager's enabled state: disabling proxying does
+not restore provider WebSocket transport while the plugin stays loaded.
+
+Tradeoff:
+
+- **`true` (default):** provider WebSocket transport is disabled, so model
+  traffic stays on the proxy. A provider or feature that only works over native
+  WebSocket may fall back to HTTP or be unavailable.
+- **`false`:** OpenCode may use provider WebSocket transport again. Those
+  connections ignore the proxy and bypass it. Set this only if you accept that
+  bypass or use providers that do not use WebSocket.
+
+The bridge still supports WSS over `CONNECT` and plain `ws://` upgrades for
+clients that honor proxy settings. That is separate from OpenCode's provider
+transport choice. See [Protocol support](docs/protocol-support.md#websocket).
 
 ## TUI usage
 
@@ -268,7 +321,7 @@ arguments.
 | `bridgePort` | Loopback port of the running bridge, or `null` when stopped. |
 | `noProxy` | Effective bypass list, including automatic loopback entries. |
 | `probe` | `host:port` used by the connectivity test. |
-| `lastError` | The most recent manager operation or bridge-start failure. Per-request tunnel errors are logged by the bridge. |
+| `lastError` | The most recent manager operation or bridge-start failure. A Node-build read-only reason also appears here. Per-request tunnel errors are logged by the bridge. |
 
 ### `proxy_list`
 
@@ -310,8 +363,9 @@ Changes an entry's name or URL. Arguments: `id` (required), `name` or `url`
 }
 ```
 
-Updating the active entry's URL restarts the bridge with the new upstream.
-Renaming the active entry does not interrupt traffic.
+Updating the active entry's URL starts a new bridge with the new upstream; the
+old bridge drains for up to 30 seconds. Renaming the active entry does not
+interrupt traffic.
 
 ### `proxy_remove`
 
@@ -321,7 +375,8 @@ Removes an entry. Argument: `id`.
 { "id": "corp-web" }
 ```
 
-Removing the active entry disables routing first, then deletes it.
+Removing the active entry first restores the startup environment (and drains
+the old bridge), then deletes it.
 
 ### `proxy_use`
 
@@ -330,6 +385,9 @@ Selects an entry and enables routing through it. Argument: `id`.
 ```json
 { "id": "corp-web" }
 ```
+
+The new route is applied before the old bridge drains. New requests use the new
+proxy; in-flight streams keep the old bridge for up to 30 seconds.
 
 ### `proxy_enable`
 
@@ -343,8 +401,9 @@ nothing is active.
 
 ### `proxy_disable`
 
-Stops routing, clears the proxy variables and restores the startup `NO_PROXY`.
-No arguments. The proxy list is kept.
+Deactivates proxying and restores the exact environment OpenCode started with.
+That may be a direct connection or a system/corporate proxy. No arguments. The
+proxy list and active selection are kept.
 
 ```json
 {}
@@ -373,9 +432,10 @@ active proxy) and `target` (optional; defaults to the configured probe).
 }
 ```
 
-Returns `ok`, `target`, `latencyMs` and `error`. The test opens a tunnel through
-the proxy and closes it; it does not send a model request or change the active
-route. For HTTP/HTTPS proxies it reports credential failures (407) explicitly.
+Returns `ok`, `target`, `latencyMs` and `error`. The probe opens a `CONNECT`
+tunnel for HTTP/HTTPS proxies, or performs a SOCKS5 handshake for SOCKS proxies,
+then closes it. It does not send a model request or change the active route. For
+HTTP/HTTPS proxies it reports credential failures (407) explicitly.
 
 ## Plugin options
 
@@ -397,6 +457,7 @@ wins, as described below.
         "enabled": true,
         "noProxy": "localhost,.internal.example.com,host.docker.internal",
         "probe": "api.openai.com:443",
+        "forceHttpTransport": true,
         "debug": false
       }
     }
@@ -411,6 +472,7 @@ wins, as described below.
 | `enabled` | boolean | `false` | Enable routing while the stored proxy list is still empty. |
 | `noProxy` | string | `""` | Extra bypass hosts while the stored proxy list is still empty. Loopback is added automatically. |
 | `probe` | string | `api.openai.com:443` | Default `host:port` while the stored proxy list is still empty. |
+| `forceHttpTransport` | boolean | `true` | While the plugin is loaded, force every provider to `settings.transport = "http"` so native WebSocket cannot bypass the proxy. |
 | `debug` | boolean | `false` | Verbose lifecycle logging. Credentials and bodies stay out of logs. |
 
 Options are **bootstrap-oriented**, and existing state wins:
@@ -425,11 +487,19 @@ Options are **bootstrap-oriented**, and existing state wins:
 - **`enabled`**, **`noProxy`** and **`probe`** are applied only while the stored
   proxy list is empty. After the first entry exists, manage them in `/proxy` or
   with the tools. Editing these options later has no effect.
+- **`forceHttpTransport`** is read on every load. The default `true` keeps
+  provider traffic on HTTP, which honors the proxy. Setting it to `false`
+  reintroduces the native WebSocket bypass described in
+  [WebSocket transport](#websocket-transport).
 - **`debug`** is read on every load.
 
 If `enabled` is true but no entry can be selected (for example, `active` does not
 match and no entry is active), routing stays disabled. Check the status instead
 of assuming the option took effect.
+
+When proxying is disabled, the manager restores the startup environment rather
+than forcing a direct connection. The list and active selection remain, so you
+can enable the same entry later.
 
 A complete commented example, including a custom provider, is in
 [`examples/opencode.jsonc`](examples/opencode.jsonc).
@@ -443,9 +513,10 @@ A complete commented example, including a custom provider, is in
   processes cannot use the bridge anonymously.
 - **Masked output.** Proxy credentials are masked in status, logs and tool
   output. Request and response bodies are never logged.
-- **No TLS interception for model traffic.** HTTPS and WSS are relayed as
-  encrypted bytes. The plugin does not install a CA or decrypt prompts,
-  responses or API keys.
+- **No TLS interception for model traffic.** HTTPS is relayed as encrypted
+  bytes. WSS through `CONNECT` is also relayed for clients that honor proxy
+  settings. The plugin does not install a CA or decrypt prompts, responses or
+  API keys.
 - **Same trust boundary as your config.** Proxy URLs, including passwords, are
   stored in OpenCode's plugin storage. Treat that storage like
   `~/.config/opencode/opencode.json`: readable by your user, not by others. The
@@ -463,18 +534,21 @@ A complete commented example, including a custom provider, is in
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `/proxy` is not available | Plugin not loaded by the server | Check the config path, run `opencode service restart`, then `tail` the log. |
-| Requests still go direct while status says enabled | The bridge is not listening, or another plugin overwrote the environment | Ask the agent for `proxy_status`; if `bridgePort` is `null`, disable and enable again. |
+| Requests still bypass the selected proxy while status says enabled | The bridge is not listening, or another plugin overwrote the environment | Ask the agent for `proxy_status`; if `bridgePort` is `null`, disable and enable again. |
 | `407 Proxy Authentication Required` | Missing or wrong upstream credentials | Add `user:password@`, percent-encode special characters, and run `proxy_test`. |
 | `502` on model requests after adding credentials | The upstream proxy answered `407` to `CONNECT` | Run `proxy_test`; it reports the 407 reason explicitly. |
 | Certificate error through a corporate proxy | TLS inspection or private CA | Set `NODE_EXTRA_CA_CERTS` for the service and restart. |
 | Local Ollama/LM Studio requests fail | Local host is being sent through the proxy | Add its hostname to `NO_PROXY` (loopback is automatic). |
 | SOCKS5 proxy has no effect | Plugin is disabled; Bun ignores `socks5://` in env | Select the entry in `/proxy`; do not set `socks5://` in `HTTPS_PROXY`. |
-| `ECONNREFUSED 127.0.0.1:<port>` | Stale bridge or old in-flight connection | Retry; disable/enable to restart the bridge. |
+| `ECONNREFUSED 127.0.0.1:<port>` | Stale bridge or an old connection after its 30-second drain | Retry; disable/enable to restart the bridge. |
 | A removed proxy comes back after restart | It is still listed in the plugin's `proxies` options | Remove it from the options block as well as from the UI. |
 | Shell and service proxy settings disagree | The CLI, service and plugin are separate environment layers | While enabled, the plugin wins; restart after changing `opencode service set env`. |
 | Works in TUI but not in a shell command | CLI and service have different environments | Check `opencode service status` and the CLI's own proxy variables. |
+| Mutations fail and status is read-only | OpenCode is running its Node build | Use a Bun-based server. The exact `lastError` names the Node limitation. |
+| Provider WebSocket traffic bypasses the proxy | `forceHttpTransport` is `false`, or another plugin changed provider transport | Keep the default `true`; see [WebSocket transport](#websocket-transport). |
 | Breaks after an OpenCode upgrade | CLI and server versions differ, or the plugin API changed | Compare versions, restart, then update the checkout and dependencies. |
-| A switch does not affect a response already streaming | The stream is still on the old route | New requests use the new route; wait for the stream or start a new one. |
+| A switch does not affect a response already streaming | The stream is on the old bridge during its 30-second drain | New requests use the new route; wait for the stream or start a new one. |
+| No proxy is used after Disable | The startup environment itself was direct | This is correct: Disable restores startup, it does not force direct. |
 
 Detailed causes and safe inspection commands are in
 [docs/troubleshooting.md](docs/troubleshooting.md).
@@ -482,7 +556,8 @@ Detailed causes and safe inspection commands are in
 ### Disable or remove
 
 - **Disable routing only:** run `/proxy` and choose **Disable**, or call
-  `proxy_disable`. The list is kept and traffic goes direct.
+  `proxy_disable`. The list and active selection are kept, and the startup
+  environment is restored (direct or a system/corporate proxy).
 - **Remove the plugin:** run `sh scripts/install-local.sh --remove`, or delete
   the path from `plugins` by hand, then run `opencode service restart`. Restore
   the timestamped backup if needed.
@@ -495,8 +570,9 @@ These are properties of the design, not bugs to report:
   model request. If it crashes, requests fail until the plugin reloads or you
   disable/enable it. Bridge startup failures appear in `lastError`; per-request
   tunnel errors are written to the log.
-- **New connections only.** A switch affects new requests. Streams already in
-  flight finish on the old route.
+- **New connections only.** A switch affects new requests. Existing streams
+  keep the old bridge for up to 30 seconds; after that they are force-closed.
+  A stream longer than the grace period is interrupted.
 - **One active proxy.** There is no load balancing or automatic failover between
   entries.
 - **No NTLM, Kerberos, Digest or PAC.** HTTP/HTTPS proxies use Basic auth only;
@@ -507,12 +583,17 @@ These are properties of the design, not bugs to report:
   by design.
 - **The CLI-to-service loopback connection is not proxied.** It is excluded with
   `NO_PROXY`, and a plugin cannot change that connection.
-- **Node server builds are not supported for live switching.** See the note in
+- **Node server builds are read-only.** The plugin loads, lists and reports
+  status, but mutations and live switching fail with the exact Node error in
   [Requirements](#requirements).
+- **Provider WebSocket transport is disabled by default.** Setting
+  `forceHttpTransport: false` lets native WebSocket bypass the proxy.
 - **Restart required after install or upgrade.** Plugin code loads with the
   server process; changes made through the UI do not require a restart.
 
 ## Development
+
+Development requires Node.js 20 or newer. The plugin has no runtime npm imports.
 
 ```bash
 npm install
