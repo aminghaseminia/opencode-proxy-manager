@@ -795,9 +795,11 @@ export class Bridge {
 
   private authorized(request: http.IncomingMessage): boolean {
     const header = request.headers["proxy-authorization"]
-    const value = Array.isArray(header) ? header[0] : header
-    if (!value) return false
-    const match = /^Basic\s+([A-Za-z0-9+/=]+)\s*$/i.exec(value.trim())
+    // Reject duplicate or comma-joined credentials instead of picking one.
+    if (Array.isArray(header) || typeof header !== "string") return false
+    const value = header.trim()
+    if (!value || value.length > 512 || value.includes(",")) return false
+    const match = /^Basic\s+([A-Za-z0-9+/=]+)\s*$/i.exec(value)
     if (!match || match[1] === undefined) return false
     let decoded: string
     try {
@@ -881,8 +883,9 @@ export class Bridge {
       if (!host) throw new Error("Request has no Host header")
       target = new URL(`http://${host}${rawURL.startsWith("/") ? rawURL : `/${rawURL}`}`)
     }
-    target.username = ""
-    target.password = ""
+    if (target.username || target.password) {
+      throw new Error("Proxy request target must not contain userinfo")
+    }
     return target
   }
 

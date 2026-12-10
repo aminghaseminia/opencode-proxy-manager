@@ -132,7 +132,7 @@ export default define({
     try {
       rpc = await ctx.rpc.register(ProxyRpc, createRpcHandlers(manager))
       tools = await ctx.tool.transform((editor) => registerProxyTools(editor, manager))
-      if (options.forceHttpTransport) {
+      if (isBunRuntime() && options.forceHttpTransport) {
         // Bun's native WebSocket client ignores proxy env vars; HTTP keeps every provider on the proxy.
         providers = await ctx.provider.transform((editor) => forceHttpTransport(editor))
       }
