@@ -45,9 +45,10 @@ function mergeNoProxy(...sources: Array<string | undefined>): string {
  * Owns the proxy-related process environment variables.
  *
  * `capture` records the environment once (normally at plugin setup), `apply`
- * points every proxy variable at the local bridge, `clear` returns to a direct
- * connection while keeping the startup no-proxy list, and `restore` puts back
- * the exact captured values when the plugin unloads.
+ * points every proxy variable at the local bridge, `clear` is an internal/test
+ * helper for a forced direct connection, and `restore` puts back the exact
+ * captured values. The manager uses `restore` when the plugin is disabled so a
+ * pre-existing system/corporate proxy is never silently removed.
  */
 export class ProxyEnvironment {
   private readonly env: EnvRecord
@@ -82,6 +83,11 @@ export class ProxyEnvironment {
     this.active = true
   }
 
+  /**
+   * Remove the bridge variables and restore the startup no-proxy lists.
+   * This forces a direct connection; the manager intentionally uses
+   * `restore()` instead when disabled.
+   */
   clear(): void {
     if (!this.active) return
     for (const key of PROXY_KEYS) delete this.env[key]

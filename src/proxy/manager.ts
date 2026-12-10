@@ -213,6 +213,8 @@ export class ProxyManager {
   private readonly env: ProxyEnvironment
   private readonly logger: ProxyLogger | undefined
   private bridge: Bridge | null = null
+  /** Bridges draining after a switch; only dispose force-closes them. */
+  private readonly retiring = new Set<Bridge>()
   private lastError: string | null = null
   private tail: Promise<unknown> = Promise.resolve()
   private disposed = false
@@ -244,6 +246,10 @@ export class ProxyManager {
         this.lastError = scrubCredentials(errorText(error))
         this.logFailure("could not start the bridge at setup", error)
       }
+    } else if (this.env.applied) {
+      // Reusing an environment that still points at a previous bridge: go back
+      // to the exact startup snapshot instead of forcing direct connections.
+      this.env.restore()
     }
   }
 
@@ -455,16 +461,23 @@ export class ProxyManager {
     if (this.disposePromise) return this.disposePromise
     this.disposed = true
     const run = this.tail.then(async () => {
-      const bridge = this.bridge
+      const bridges = new Set<Bridge>(this.retiring)
+      if (this.bridge) bridges.add(this.bridge)
       this.bridge = null
-      if (bridge) {
-        try {
-          await bridge.close()
-        } catch (error) {
-          this.logFailure("could not close the bridge", error)
-        }
-      }
+      this.retiring.clear()
+      // Restore before closing so any request during teardown uses the startup
+      // route, never a bridge that is shutting down.
       this.env.restore()
+      // Immediate close also escalates bridges still inside their grace period.
+      await Promise.all(
+        [...bridges].map(async (bridge) => {
+          try {
+            await bridge.close()
+          } catch (error) {
+            this.logFailure("could not close the bridge", error)
+          }
+        }),
+      )
     })
     this.tail = run.then(
       () => undefined,
@@ -485,6 +498,8 @@ export class ProxyManager {
         this.env.apply(nextBridge.url, next.noProxy)
         await this.store.replace(next)
       } catch (error) {
+        // Point traffic at the old route before the failed bridge disappears.
+        this.rollbackEnvironment(previous)
         if (nextBridge) {
           try {
             await nextBridge.close()
@@ -492,33 +507,35 @@ export class ProxyManager {
             this.logFailure("could not close a failed bridge", closeError)
           }
         }
-        this.rollbackEnvironment(previous)
         throw error
       }
 
       const previousBridge = this.bridge
       this.bridge = nextBridge
-      if (previousBridge) {
-        try {
-          await previousBridge.close()
-        } catch (error) {
-          this.logFailure("could not close the previous bridge", error)
-        }
-      }
+      // In-flight model streams keep using the old bridge and its upstream.
+      if (previousBridge) this.retireBridge(previousBridge)
       return
     }
 
     await this.store.replace(next)
     const previousBridge = this.bridge
     this.bridge = null
-    if (previousBridge) {
-      try {
-        await previousBridge.close()
-      } catch (error) {
-        this.logFailure("could not close the bridge", error)
-      }
-    }
-    this.env.clear()
+    // Restore first: a request arriving during the drain must never be sent
+    // to a bridge that is about to disappear.
+    this.env.restore()
+    if (previousBridge) this.retireBridge(previousBridge)
+  }
+
+  private retireBridge(bridge: Bridge): void {
+    this.retiring.add(bridge)
+    void bridge
+      .close({ graceful: true })
+      .catch((error: unknown) => {
+        this.logFailure("could not drain the previous bridge", error)
+      })
+      .finally(() => {
+        this.retiring.delete(bridge)
+      })
   }
 
   private rollbackEnvironment(previous: ProxyState): void {
@@ -526,7 +543,7 @@ export class ProxyManager {
       if (previous.enabled && previous.activeId && this.bridge) {
         this.env.apply(this.bridge.url, previous.noProxy)
       } else {
-        this.env.clear()
+        this.env.restore()
       }
     } catch (error) {
       this.logFailure("could not roll back the proxy environment", error)

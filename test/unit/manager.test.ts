@@ -3,7 +3,14 @@ import * as net from "node:net"
 import { ProxyEnvironment } from "../../src/proxy/env.js"
 import { ProxyManager, type ProxyManagerOptions } from "../../src/proxy/manager.js"
 import { ProxyStore, type StorageAdapter } from "../../src/proxy/store.js"
-import { startEchoServer, startHttpProxy } from "../fixtures/index.js"
+import {
+  basicAuthHeader,
+  connectSocket,
+  readBytes,
+  readHttpHead,
+  startEchoServer,
+  startHttpProxy,
+} from "../fixtures/index.js"
 
 class MemoryStorage implements StorageAdapter {
   readonly values = new Map<string, unknown>()
@@ -70,6 +77,30 @@ class ControllableEnv extends ProxyEnvironment {
   }
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function openTunnelViaEnv(proxyValue: string, target: string): Promise<net.Socket> {
+  const url = new URL(proxyValue)
+  const socket = await connectSocket(url.hostname, Number(url.port))
+  const authorization = basicAuthHeader(
+    decodeURIComponent(url.username),
+    decodeURIComponent(url.password),
+  )
+  socket.write(
+    `CONNECT ${target} HTTP/1.1\r\n` +
+      `Host: ${target}\r\n` +
+      `Proxy-Authorization: ${authorization}\r\n\r\n`,
+  )
+  const head = await readHttpHead(socket)
+  if (head.status !== 200) {
+    socket.destroy()
+    throw new Error(`CONNECT failed with ${head.status}`)
+  }
+  return socket
+}
+
 describe("ProxyManager lifecycle", () => {
   test("adds, activates, tests and disables a proxy", async () => {
     const upstream = await startHttpProxy()
@@ -116,11 +147,102 @@ describe("ProxyManager lifecycle", () => {
       expect(disabled.bridgePort).toBeNull()
       expect(disabled.envApplied).toBe(false)
       expect(harness.vars.HTTP_PROXY).toBeUndefined()
+      expect(harness.vars.HTTPS_PROXY).toBeUndefined()
+      expect("HTTP_PROXY" in harness.vars).toBe(false)
+      expect("HTTPS_PROXY" in harness.vars).toBe(false)
       expect(harness.vars.ALL_PROXY).toBeUndefined()
+      expect("all_proxy" in harness.vars).toBe(false)
       expect(harness.vars.NO_PROXY).toBe("corp.test")
     } finally {
       await harness.manager.dispose()
       await upstream.close()
+      await echo.close()
+    }
+  })
+
+  test("disable restores the exact startup proxy while the old bridge drains", async () => {
+    const upstream = await startHttpProxy()
+    const echo = await startEchoServer()
+    const startup = {
+      HTTP_PROXY: "http://corp.example.com:8080",
+      HTTPS_PROXY: "http://corp.example.com:8080",
+      ALL_PROXY: "socks5://corp.example.com:1080",
+      NO_PROXY: "corp.test",
+    }
+    const vars: Record<string, string | undefined> = { ...startup }
+    const harness = await createManager({ vars })
+    let tunnel: net.Socket | null = null
+    try {
+      const added = await harness.manager.add({
+        url: `http://127.0.0.1:${upstream.port}`,
+        use: true,
+      })
+      const bridgeEnv = harness.vars.HTTP_PROXY
+      expect(bridgeEnv).toContain("opencode:")
+      expect(bridgeEnv).not.toBe(startup.HTTP_PROXY)
+
+      tunnel = await openTunnelViaEnv(bridgeEnv ?? "", `${echo.host}:${echo.port}`)
+      tunnel.write("before-disable")
+      expect((await readBytes(tunnel, 14)).toString()).toBe("before-disable")
+
+      const disabled = await harness.manager.disable()
+      expect(disabled.enabled).toBe(false)
+      expect(disabled.activeID).toBe(added.id)
+      expect(disabled.envApplied).toBe(false)
+      expect(harness.vars.HTTP_PROXY).toBe(startup.HTTP_PROXY)
+      expect(harness.vars.HTTPS_PROXY).toBe(startup.HTTPS_PROXY)
+      expect(harness.vars.ALL_PROXY).toBe(startup.ALL_PROXY)
+      expect("all_proxy" in harness.vars).toBe(false)
+      expect(harness.vars.NO_PROXY).toBe(startup.NO_PROXY)
+
+      // The environment is restored, but the in-flight tunnel is still open.
+      tunnel.write("after-disable")
+      expect((await readBytes(tunnel, 13)).toString()).toBe("after-disable")
+    } finally {
+      tunnel?.destroy()
+      await harness.manager.dispose()
+      await upstream.close()
+      await echo.close()
+    }
+  })
+
+  test("switching proxies leaves an established tunnel usable", async () => {
+    const first = await startHttpProxy()
+    const second = await startHttpProxy()
+    const echo = await startEchoServer()
+    const harness = await createManager()
+    let tunnel: net.Socket | null = null
+    try {
+      const a = await harness.manager.add({
+        url: `http://127.0.0.1:${first.port}`,
+        use: true,
+      })
+      const oldPort = harness.manager.status.bridgePort
+      expect(oldPort).not.toBeNull()
+      tunnel = await openTunnelViaEnv(
+        harness.vars.HTTP_PROXY ?? "",
+        `${echo.host}:${echo.port}`,
+      )
+      tunnel.write("before-switch")
+      expect((await readBytes(tunnel, 13)).toString()).toBe("before-switch")
+
+      const b = await harness.manager.add({ url: `http://127.0.0.1:${second.port}` })
+      const switched = await harness.manager.use(b.id)
+      expect(switched.activeID).toBe(b.id)
+      expect(switched.bridgePort).not.toBe(oldPort)
+      expect(harness.vars.HTTP_PROXY).toContain(`:${switched.bridgePort}`)
+
+      tunnel.write("after-switch")
+      expect((await readBytes(tunnel, 12)).toString()).toBe("after-switch")
+
+      await delay(25)
+      await expect(connectSocket("127.0.0.1", oldPort ?? 0, 500)).rejects.toThrow()
+      expect(harness.manager.status.proxies.find((view) => view.id === a.id)?.active).toBe(false)
+    } finally {
+      tunnel?.destroy()
+      await harness.manager.dispose()
+      await first.close()
+      await second.close()
       await echo.close()
     }
   })
