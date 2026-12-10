@@ -608,6 +608,12 @@ The integration suite can exercise a real SOCKS5 proxy:
 OPencode_PROXY_TEST_SOCKS=socks5://127.0.0.1:1080 npm run test:integration
 ```
 
+The end-to-end suite (`npm run test:e2e`) drives a real `opencode serve` through
+the plugin: against an isolated `HOME`, it adds proxy A, runs a model request
+and asserts it traversed A, switches to proxy B and asserts the route moved,
+disables routing and asserts traffic goes direct, then re-enables A. It needs an
+installed `opencode` binary (`OPENCODE_BIN` overrides discovery).
+
 Check the installer without touching your real config:
 
 ```bash
