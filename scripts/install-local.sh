@@ -112,13 +112,15 @@ if [ "$MODE" = print ]; then
     "options": {
       "proxies": [{ "name": "corp", "url": "http://proxy.example.com:8080" }],
       "active": "corp",
-      "enabled": true
+      "enabled": true,
+      "forceHttpTransport": true
     }
   }
 EOF
   echo
-  echo "If this checkout has no dependencies installed yet:"
-  echo "  (cd \"$REPO_ROOT\" && npm install --omit=dev)"
+  echo "No runtime dependencies. OpenCode loads src/ and package.json"
+  echo "directly; node_modules is not needed to run the plugin."
+  echo "Run \"npm install\" only for development (typecheck/tests)."
   echo
   echo "Apply the edit automatically (timestamped backup first):"
   echo "  sh \"$REPO_ROOT/scripts/install-local.sh\" --write"

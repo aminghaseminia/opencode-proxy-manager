@@ -1,5 +1,10 @@
 # Runtime notes: OpenCode v2.2.0 plugin assumptions
 
+> **Historical research notes.** These experiments informed the implementation.
+> Current behavior is documented in [`README.md`](../README.md) and
+> [`docs/architecture.md`](architecture.md); some conclusions here predate the
+> final implementation.
+
 Empirical verification of the assumptions behind `opencode-proxy-manager` on the
 installed OpenCode v2.2.0 (`/opt/homebrew/bin/opencode`, macOS arm64). All tests
 ran in a throw-away worktree and a throw-away `HOME`/XDG tree. The real

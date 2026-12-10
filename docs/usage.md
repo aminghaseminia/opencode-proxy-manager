@@ -18,6 +18,11 @@ In the TUI, `/proxy` should open the manager and `/proxy-status` should print a
 state. If neither exists, the server has not loaded the plugin; see
 [the plugin is not listed](troubleshooting.md#the-plugin-is-not-listed).
 
+If `proxy_status` reports `Live proxy switching requires the Bun-based OpenCode
+server (Node builds are not supported).`, the plugin is in read-only mode. The
+list and status work, but mutations fail. Start OpenCode with its Bun-based
+server for live switching.
+
 The examples below use placeholders:
 
 - `proxy.example.com` — your proxy host.
@@ -25,6 +30,10 @@ The examples below use placeholders:
   characters.
 - `corp-web` or a UUID — a proxy reference. Tool arguments named `id` accept a
   proxy ID, name, or exact URL; names are easier to type.
+
+Runtime installation is not required: the plugin has no runtime npm imports and
+OpenCode can load it without `node_modules`. `npm install` is only for
+development, type checking and tests.
 
 ## Add your first proxy
 
@@ -87,6 +96,36 @@ HTTPS_PROXY=http://opencode:<random>@127.0.0.1:<port>
 The bridge then connects to the selected upstream. You do not set these
 variables yourself; the plugin owns them while it is enabled.
 
+Disabling is not a force-direct switch. The manager restores the exact proxy
+variables captured when OpenCode started, which may be direct **or** a
+system/corporate proxy.
+
+## WebSocket transport
+
+Bun's native WebSocket client does not read `HTTP_PROXY` or `HTTPS_PROXY`. A
+provider that used native WebSocket would bypass the bridge even while
+`proxy_status` said it was enabled.
+
+To prevent that, `forceHttpTransport` defaults to `true`. While the plugin is
+loaded, it registers a provider transform that sets
+`settings.transport = "http"` on every provider. Providers then use HTTP fetch,
+which honors the proxy environment. The transform is in memory, scoped to the
+plugin lifetime, and removed when the plugin unloads. It stays applied while the
+plugin is loaded even if proxying is disabled; disabling routing does not restore
+provider WebSocket transport.
+
+Tradeoff:
+
+- **`true` (default):** provider WebSocket is disabled. A feature that only
+  works over native WebSocket may fall back to HTTP or be unavailable.
+- **`false`:** providers may use WebSocket again, and that traffic bypasses the
+  proxy. Only use it when you accept the bypass or know the providers do not use
+  WebSocket.
+
+The bridge itself supports WSS over `CONNECT` and plain `ws://` upgrades for
+clients that honor proxy settings. That does not change OpenCode's provider
+transport choice. See [Protocol support](protocol-support.md#websocket).
+
 ## Switch proxies
 
 1. `/proxy` → select another entry. Selecting it makes it active and enables
@@ -101,7 +140,10 @@ variables yourself; the plugin owns them while it is enabled.
 The switch is immediate for new requests:
 
 - A new model request opens a connection through the newly selected proxy.
-- A response that is already streaming finishes on the old route.
+- The environment is updated before the old bridge starts draining.
+- An existing response keeps using the old bridge for up to **30 seconds**.
+  After that the old bridge and its remaining connections are force-closed; a
+  stream that needs longer is interrupted.
 - The bridge restarts on a new loopback port, so Bun cannot reuse a pooled
   connection from the previous route.
 
@@ -120,14 +162,16 @@ Choose **Disable** in `/proxy`, or call:
 
 Disabling:
 
-- stops the bridge;
-- clears the proxy variables the plugin set;
-- restores the `NO_PROXY` value captured when the plugin loaded;
+- stops the bridge from accepting new connections;
+- restores the exact proxy environment captured when OpenCode started. That
+  may be a direct connection or a system/corporate proxy;
+- lets the old bridge drain existing streams for up to 30 seconds;
 - keeps the proxy list and the active selection.
 
-The next request goes direct (or through whatever proxy environment was present
-before the plugin started). Re-enable later by selecting the entry in `/proxy` or
-calling `proxy_use`.
+The next request uses the startup route, **not necessarily a direct
+connection**. If OpenCode started behind a corporate proxy, disabling this
+plugin restores that proxy. Re-enable later by selecting the entry in `/proxy`
+or calling `proxy_use`.
 
 Disabling is not the same as removing. To remove a single entry, use **Remove**
 or `proxy_remove`; to unload the plugin entirely, see
@@ -135,9 +179,10 @@ or `proxy_remove`; to unload the plugin entirely, see
 
 ## Test a proxy
 
-`proxy_test` opens a connection through the selected (or specified) proxy to a
-`host:port` target. It does not send a model request and does not change the
-active route.
+`proxy_test` opens a tunnel through the selected (or specified) proxy to a
+`host:port` target. For HTTP/HTTPS proxies it issues `CONNECT`; for SOCKS5 it
+performs the handshake. It does not send an HTTP or model request and does not
+change the active route.
 
 ```jsonc
 // Test the active proxy against the default probe
@@ -161,11 +206,11 @@ The result has four fields:
 | `latencyMs` | Time to establish the connection, or `null` on failure. |
 | `error` | A short error, or `null` on success. |
 
-The probe checks TCP reachability through the proxy. It does not send a model
-request or perform a WebSocket handshake, so it does not prove that a full
-provider request will succeed. If the probe passes but model requests fail,
-check the certificate and upstream logs; see
-[Troubleshooting](troubleshooting.md).
+The probe checks that the proxy accepts a `CONNECT` tunnel or SOCKS5 handshake
+to the target. It does not send an HTTP or model request or perform a WebSocket
+handshake, so it does not prove that a full provider request will succeed. If
+the probe passes but model requests fail, check the certificate and upstream
+logs; see [Troubleshooting](troubleshooting.md).
 
 The TUI **Test active proxy** action always uses the active proxy and the
 configured probe. Use the `proxy_test` tool when you need a different entry or
@@ -188,7 +233,7 @@ Useful prompts:
 - "List my proxies and show which one is active."
 - "Add this corporate proxy, but do not enable it yet."
 - "Test the active proxy against `api.openai.com:443`."
-- "Disable the proxy and tell me if traffic is direct."
+- "Disable the proxy and tell me which startup environment was restored."
 - "Add `host.docker.internal` to NO_PROXY."
 
 Tool arguments accept a proxy ID, name or exact URL, so the agent can use the
@@ -219,6 +264,7 @@ configured, for example in a provisioning script or a shared team config.
         "enabled": true,
         "noProxy": "localhost,.internal.example.com,host.docker.internal",
         "probe": "api.openai.com:443",
+        "forceHttpTransport": true,
         "debug": false
       }
     }
@@ -238,12 +284,19 @@ Rules to remember:
   is empty. Once you have saved an entry, change them in `/proxy` or with tools.
 - The loopback entries `127.0.0.1`, `localhost` and `::1` are always added to
   `NO_PROXY`; you only provide extra hosts.
+- `forceHttpTransport` defaults to `true` and keeps every provider on the HTTP
+  transport so WebSocket cannot bypass the proxy. Setting it to `false`
+  reintroduces that bypass.
 - `debug: true` adds lifecycle detail to the log. Credentials and bodies are
   still masked.
 
 If `enabled: true` is set but `active` does not match and nothing is active, the
 plugin stays disabled. Check `proxy_status` rather than assuming the option was
-applied. The complete commented example is
+applied.
+
+`enabled: false` does not force a direct connection. It leaves the manager
+inactive and, when previously active, restores the exact startup environment
+(direct or a system/corporate proxy). The complete commented example is
 [`examples/opencode.jsonc`](../examples/opencode.jsonc).
 
 ## Multiple profiles
@@ -297,9 +350,9 @@ Add the extra host with `/proxy` → **Set NO_PROXY…**, or:
 }
 ```
 
-Then verify with `/proxy-status`: the `noProxy` field should include your host.
-Make a request to the local model. If it fails only while the proxy is enabled,
-the host is probably still going through the proxy.
+Then verify with the `proxy_status` tool: the `NO_PROXY` line should include
+your host. Make a request to the local model. If it fails only while the proxy is
+enabled, the host is probably still going through the proxy.
 
 Avoid `NO_PROXY=*`. When a runtime interprets it as "bypass everything", it
 defeats the proxy, including the remote providers you wanted to proxy, and it
@@ -409,6 +462,9 @@ With authentication:
 ```text
 socks5h://username:password@127.0.0.1:1080
 ```
+
+A trailing slash is optional: `socks5://host:port` and
+`socks5h://host:port` are both accepted. A path or query is still rejected.
 
 Steps:
 
