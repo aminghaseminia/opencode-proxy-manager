@@ -8,6 +8,11 @@
 | Review type | Adversarial protocol and security review, before implementation |
 | Date | 2026-12-10 |
 
+> **Historical document.** This review targeted revision `8912e5d` before the
+> implementation existed. Its findings drove the current design; behavior has
+> since changed. Use [`README.md`](../README.md) and
+> [`docs/architecture.md`](architecture.md) for current behavior, not this file.
+
 ## Verdict
 
 **Blocked.** The architecture is directionally sound, but six blockers must be resolved
@@ -107,7 +112,7 @@ without a runtime qualification.
 **Impact**
 
 On a Node build, the plugin can report `enabled: true` and `envApplied: true` while every
-provider request goes direct. That is a privacy/security failure, not just a broken
+provider request bypasses the proxy. That is a privacy/security failure, not just a broken
 feature. On Node, even initial enable after startup does not work.
 
 **Smallest safe fix**
@@ -179,9 +184,9 @@ Also test `setup A -> cleanup A -> setup B`.
 **Evidence**
 
 Bun's documented rule is that it reads `NO_PROXY` when `no_proxy` is unset or empty.
-The probe confirms that a non-empty lowercase `no_proxy` wins. The architecture only says
-"On disable it clears the proxy variables and restores the startup `NO_PROXY`" and
-describes `NO_PROXY` / `no_proxy` merging once, without specifying the precedence-safe
+The probe confirms that a non-empty lowercase `no_proxy` wins. The architecture's old
+disable paragraph removed the proxy variables and restored the startup `NO_PROXY`, and
+described `NO_PROXY` / `no_proxy` merging once, without specifying the precedence-safe
 update.
 
 A concrete failure: the service starts with `no_proxy=corp.example` (lowercase only).
@@ -211,8 +216,8 @@ and `*`; run against the exact Bun version OpenCode ships.
 
 **Evidence**
 
-- `docs/architecture.md:52`: "On disable it clears the proxy variables and restores the
-  startup `NO_PROXY`."
+- `docs/architecture.md` (old revision): the disable paragraph removed the proxy
+  variables and restored the startup `NO_PROXY`.
 - `README.md:78-80`: "If OpenCode is started with a system proxy in its environment,
   disabling the plugin restores that startup value. While enabled, the plugin's selection
   wins."
@@ -427,12 +432,12 @@ Two probes were run on Bun 1.4.4 with an empty `NO_PROXY`:
 - `wss://<machine-LAN-IP>:<port>` with `HTTPS_PROXY` set opened directly; the proxy's
   `CONNECT` handler was never called.
 
-This falsifies the architecture's claim that "OpenCode's WebSocket path reads them too"
-(`docs/architecture.md:17-19`) and the README's WebSocket limitation claim.
+This contradicted the old architecture's claim that the WebSocket path honored proxy
+variables, and the README's WebSocket limitation claim.
 
 **Impact**
 
-If a provider uses native WebSocket transport, its traffic goes direct while the UI says
+If a provider uses native WebSocket transport, its traffic bypasses the proxy while the UI says
 the proxy is enabled. That is a traffic leak and a correctness failure for the "all
 providers" promise. The bridge's Upgrade support cannot fix this for a client that ignores
 proxy environment variables.
@@ -492,7 +497,10 @@ new bridge, keep the old route and return a safe error. Provide a `force` option
 whose probe host is blocked but whose provider works. Make the probe configurable and
 document its limitations.
 
-### H7 - "In-flight requests finish on the old route" is not implementable as written
+### H7 - Unbounded in-flight draining was not implementable as written
+
+> Historical finding. The current manager drains the old bridge for up to 30
+> seconds and then force-closes it; see the current architecture.
 
 **Evidence**
 
@@ -1022,9 +1030,9 @@ spawned by the test.
 5. While the stream is active, switch to `socks5h://127.0.0.1:1080`. Verify the current
    stream completes and the next request uses the new route (the SOCKS log shows a new
    connection).
-6. Disable the plugin. Verify the environment is restored and a new request goes direct
-   (or through the startup system proxy, per B4). Verify loopback/local providers still
-   work.
+6. Disable the plugin. Verify the environment is restored and a new request uses the
+   restored startup route (direct or system proxy, per B4). Verify loopback/local
+   providers still work.
 7. Restart the managed service. Verify the plugin re-enables on a new bridge port and a
    request succeeds.
 8. Configure a SOCKS server requiring username/password. Test correct credentials, wrong
@@ -1075,7 +1083,7 @@ spawned by the test.
 
 1. `docs/architecture.md:17-19`: remove or qualify the WebSocket claim; add the Node
    runtime limitation.
-2. `docs/architecture.md:52`: replace "clears the proxy variables" with the B4 semantics.
+2. `docs/architecture.md`: replace the disabled-state wording with the B4 semantics.
 3. `docs/architecture.md:68-69`: state that the Bun pool behavior is version-tested and
    add the H2/WS caveats.
 4. `docs/architecture.md:97-99`: define the switch sequence, preflight, drain and env
@@ -1141,7 +1149,7 @@ Notes:
 | SOCKS handshake buffer | 512 B |
 | Max concurrent tunnels | 512 |
 | Max connections | 1024 |
-| Old-bridge drain deadline | 30 min (documented) |
+| Old-bridge drain deadline | 30 s (implemented; see current architecture) |
 | Idle established tunnel timeout | None; use TCP keepalive |
 | Keep-alive idle timeout on bridge listener | 5 s |
 

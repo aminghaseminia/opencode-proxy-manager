@@ -30,6 +30,7 @@
             "name": "ssh-socks",
             // socks5h sends the hostname to the SOCKS server (remote DNS).
             // Use socks5:// when the local machine should resolve names.
+            // A trailing slash is optional for socks5:// and socks5h://.
             "url": "socks5h://127.0.0.1:1080"
           }
         ],
@@ -38,8 +39,9 @@
         // active selection exists. An existing selection is not overridden.
         "active": "corp-web",
 
-        // Applied only while the stored proxy list is empty. Set false to keep
-        // the list but leave traffic direct.
+        // Applied only while the stored proxy list is empty. When routing is
+        // disabled, the manager restores the exact startup environment (which
+        // may be direct or a system/corporate proxy), not a forced direct path.
         "enabled": true,
 
         // Extra hosts that must bypass the proxy. Applied while the stored list
@@ -50,6 +52,12 @@
         // Host:port used by the "test connection" action.
         "probe": "api.openai.com:443",
 
+        // Default true: while the plugin is loaded, force settings.transport
+        // = "http" on every provider. Bun's native WebSocket client ignores
+        // proxy variables, so false lets provider WebSocket traffic bypass the
+        // proxy. Keep true unless you accept that bypass.
+        "forceHttpTransport": true,
+
         // Verbose plugin lifecycle logs. Credentials stay masked.
         "debug": false
       }
@@ -58,7 +66,9 @@
 
   // Providers are shown only to demonstrate that the proxy manager is
   // provider-independent. It operates below this layer, so built-in and
-  // custom providers use the same selected proxy.
+  // custom providers use the same selected proxy. With forceHttpTransport
+  // (above), the plugin also forces each provider's transport to "http" while
+  // it is loaded so native WebSocket cannot bypass the proxy.
   "providers": {
     "local-ollama": {
       "name": "Local Ollama",

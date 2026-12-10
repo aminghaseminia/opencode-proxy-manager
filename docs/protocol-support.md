@@ -9,10 +9,15 @@ TCP relay for OpenCode's model traffic, not a general-purpose proxy server.
 OpenCode is pointed at a loopback HTTP proxy (the **bridge**) with
 `HTTP_PROXY`/`HTTPS_PROXY`. For HTTPS and WSS destinations the bridge accepts an
 HTTP `CONNECT` request and relays bytes to the selected upstream. For plain HTTP
-it relays the proxy request without inspecting the body. The bridge does not
-terminate TLS for model traffic, so it cannot read prompts, responses, API keys
-or response bodies. It does authenticate the local client so other local
-processes cannot use the bridge anonymously.
+and plain `ws://` upgrades it relays the proxy request without inspecting the
+body. The bridge does not terminate TLS for model traffic, so it cannot read
+prompts, responses, API keys or response bodies. It authenticates the local
+client so other local processes cannot use the bridge anonymously.
+
+The bridge only helps clients that honor proxy settings. Bun's native WebSocket
+client does not, so the plugin forces provider HTTP transport by default while it
+is loaded (`forceHttpTransport`). That keeps provider model traffic on the
+proxy-visible HTTP path.
 
 ## Support matrix
 
@@ -20,9 +25,10 @@ processes cannot use the bridge anonymously.
 | --- | --- | --- |
 | HTTP/1.1 `CONNECT` tunnels | Supported | Used for HTTPS, WSS and any TCP target the client asks to tunnel. |
 | HTTPS destinations | Supported | TLS runs end-to-end between OpenCode and the destination. |
-| WSS (WebSocket over TLS) | Supported | Uses the same `CONNECT` path as HTTPS. |
+| WSS (WebSocket over TLS) | Supported by the bridge | Uses the same `CONNECT` path as HTTPS. OpenCode provider WebSocket transport is disabled by default. |
 | Plain HTTP forwarding | Supported | Absolute-form proxy requests are forwarded; request bodies are not inspected. |
-| Plain `ws://` (HTTP Upgrade) | Not supported | `Upgrade` and `Connection` are hop-by-hop headers and are not forwarded. Use WSS. |
+| Plain `ws://` (HTTP Upgrade) | Supported by the bridge | The bridge authenticates and forwards the HTTP Upgrade, then relays bytes. The client must honor proxy settings. |
+| OpenCode provider WebSocket transport | Disabled by default | `forceHttpTransport: true` sets `settings.transport = "http"` on every provider. Setting it to `false` lets native WebSocket bypass the proxy. |
 | Streaming responses and SSE | Supported | Bytes are streamed in both directions; responses are not buffered. |
 | HTTP/2 to an HTTPS destination | Pass-through | Negotiated end-to-end inside the TLS tunnel. The bridge does not speak HTTP/2 itself. |
 | HTTP/2 prior knowledge (`h2c`) | Not supported | Cleartext HTTP/2 to a proxy or destination is not implemented. |
@@ -57,8 +63,12 @@ OpenCode ── CONNECT api.example.com:443 ──▶ bridge ──▶ upstream 
   and future TLS-based protocols are opaque to it.
 - The `Host` header, SNI and certificate validation are handled by OpenCode and
   the destination; the bridge does not rewrite them.
-- Any TCP target requested with `CONNECT` is relayed, not only port 443. The
-  plugin itself only uses this path for OpenCode's HTTPS/WSS traffic.
+- Any TCP target requested with `CONNECT` is relayed, not only port 443. OpenCode
+  uses this path for its HTTPS traffic; WSS clients that honor proxy settings
+  use the same path.
+- After a route switch or disable, the old bridge stops accepting new
+  connections but keeps existing tunnels for up to 30 seconds. Longer streams
+  are interrupted at the deadline.
 
 ## Plain HTTP
 
@@ -80,15 +90,36 @@ and relays the HTTP request over it.
 
 ## WebSocket
 
-- **WSS** works because it is HTTPS with an `Upgrade` header. OpenCode tunnels
-  it with `CONNECT`, and the bridge relays the encrypted stream without parsing
-  WebSocket frames. This is the transport used by provider WebSocket mode.
-- **Plain `ws://` is not supported through the bridge.** A plain WebSocket
-  upgrade is an HTTP request whose `Upgrade` and `Connection` headers are
-  hop-by-hop; the bridge does not forward those headers, so the upgrade cannot
-  complete. Use a WSS endpoint.
-- The connectivity test (`proxy_test`) proves that the proxy can reach a
-  `host:port` target. It does not perform a WebSocket handshake.
+There are two separate questions: what the bridge can carry, and what OpenCode
+actually asks it to carry.
+
+**What the bridge can carry:**
+
+- **WSS** works through the HTTPS `CONNECT` path. The bridge relays encrypted
+  bytes without parsing WebSocket frames.
+- **Plain `ws://`** works through the bridge's HTTP `Upgrade` path. The bridge
+  authenticates the local client, forwards the upgrade request (including
+  `Upgrade` and `Connection`), adds upstream proxy credentials only from the
+  configured proxy URL, and then relays bytes.
+- Neither path performs a WebSocket handshake test. The client must send its
+  traffic to the proxy in the first place.
+
+**What OpenCode actually uses:**
+
+Bun's native WebSocket client ignores `HTTP_PROXY` and `HTTPS_PROXY`. If a
+provider used native WebSocket transport, it would bypass the bridge. Therefore
+`forceHttpTransport` defaults to `true`: while the plugin is loaded it sets
+`settings.transport = "http"` on every provider. Provider model traffic uses
+HTTP, which honors the proxy environment.
+
+With `forceHttpTransport: false`, providers may use native WebSocket again. Those
+connections bypass the proxy; the bridge cannot see or redirect them. Only use
+that setting when you accept the bypass or know the provider does not use
+WebSocket.
+
+`proxy_test` opens a `CONNECT` tunnel (HTTP/HTTPS proxy) or performs a SOCKS5
+handshake, then closes it. It does not perform a WebSocket handshake, send an
+HTTP request, or send a model request.
 
 ## Authentication
 
@@ -102,6 +133,10 @@ https://user:password@proxy.example.com:8443
 socks5://user:password@127.0.0.1:1080
 socks5h://user:password@127.0.0.1:1080
 ```
+
+An authority-only SOCKS URL (`socks5://host:port` or `socks5h://host:port`)
+is accepted without a trailing slash. A path, query or fragment is still
+rejected.
 
 Percent-encode reserved characters in either credential:
 
@@ -208,6 +243,9 @@ OpenCode. The bridge cannot see or forward them separately.
 
 - It does not cache, compress, rewrite or inspect model requests or responses.
 - It does not provide a forward proxy for other applications.
+- It cannot redirect a client that ignores proxy environment variables, such as
+  Bun's native WebSocket client. That is why provider HTTP transport is forced
+  by default.
 - It does not expose a SOCKS listener; it exposes an authenticated HTTP proxy
   listener and speaks SOCKS5 only as a client to the upstream.
 - It does not load-balance or fail over between entries. Pick one active entry.
