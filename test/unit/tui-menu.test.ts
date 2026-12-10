@@ -1,4 +1,3 @@
-/// <reference types="bun-types" />
 import { describe, expect, test } from "bun:test"
 
 import type { ProxyStatus, ProxyTestResult, ProxyView } from "../../src/rpc.js"
@@ -174,11 +173,9 @@ describe("deriveProxyName", () => {
   })
 
   test("socks5 URL without port defaults to 1080", () => {
-    // Note: non-special schemes (socks5) need a trailing slash; the WHATWG URL
-    // parser yields pathname "" for `socks5://host[:port]`, which
-    // normalizeProxyInput rejects.
+    expect(deriveProxyName("socks5://tor.example.com")).toBe("tor.example.com:1080")
+    expect(deriveProxyName("socks5://tor.example.com:1081")).toBe("tor.example.com:1081")
     expect(deriveProxyName("socks5://tor.example.com/")).toBe("tor.example.com:1080")
-    expect(deriveProxyName("socks5://tor.example.com:1081/")).toBe("tor.example.com:1081")
   })
 
   test("web:// is accepted as an alias for http://", () => {
@@ -190,8 +187,8 @@ describe("deriveProxyName", () => {
     expect(deriveProxyName("proxy.example.com:3128")).toBe("proxy.example.com:3128")
   })
 
-  test("strips IPv6 brackets", () => {
-    expect(deriveProxyName("http://[2001:db8::1]:8080")).toBe("2001:db8::1:8080")
+  test("keeps IPv6 brackets so the derived name stays parseable", () => {
+    expect(deriveProxyName("http://[2001:db8::1]:8080")).toBe("[2001:db8::1]:8080")
   })
 
   test("throws on invalid URLs", () => {
