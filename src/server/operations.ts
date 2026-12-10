@@ -1,7 +1,9 @@
 import type { ProxyEntry } from "../proxy/types.js"
 import type { ProxyStatus, ProxyTestResult } from "../rpc.js"
+import { redactCredentials } from "./format.js"
 import type { ProxyManagerService } from "./manager-contract.js"
 import { requireProxyRef } from "./resolve.js"
+import { normalizeProxyURL } from "./url.js"
 
 function asRecord(input: unknown): Record<string, unknown> {
   return typeof input === "object" && input !== null && !Array.isArray(input)
@@ -20,6 +22,15 @@ function optionalString(value: unknown): string | undefined {
   return value.trim() || undefined
 }
 
+function proxyURL(input: string): string {
+  try {
+    return normalizeProxyURL(input).toString()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(redactCredentials(message))
+  }
+}
+
 export async function proxyStatus(manager: ProxyManagerService): Promise<ProxyStatus> {
   return manager.status()
 }
@@ -34,7 +45,7 @@ export async function addProxy(
   input: unknown,
 ): Promise<{ id: string; status: ProxyStatus }> {
   const value = asRecord(input)
-  const url = requiredString(value.url, "Proxy URL")
+  const url = proxyURL(requiredString(value.url, "Proxy URL"))
   const name = optionalString(value.name)
   return manager.add({ url, ...(name === undefined ? {} : { name }), use: value.use === true })
 }
@@ -46,7 +57,8 @@ export async function updateProxy(
   const value = asRecord(input)
   const entry = await resolveProxy(manager, value.id)
   const name = optionalString(value.name)
-  const url = optionalString(value.url)
+  const rawURL = optionalString(value.url)
+  const url = rawURL === undefined ? undefined : proxyURL(rawURL)
   const status = await manager.update({
     id: entry.id,
     ...(name === undefined ? {} : { name }),

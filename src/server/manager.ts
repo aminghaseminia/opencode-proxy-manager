@@ -1,8 +1,10 @@
 import type { ProxyEntry, ProxyState } from "../proxy/types.js"
 import { isProxyKind, maskURL, parseProxy } from "../proxy/types.js"
 import type { ProxyStatus, ProxyTestResult, ProxyView } from "../rpc.js"
+import { redactCredentials } from "./format.js"
 import type { ProxyManagerService, StoreLike } from "./manager-contract.js"
 import { resolveProxyRef } from "./resolve.js"
+import { normalizeProxyURL } from "./url.js"
 
 type Callable = (...args: unknown[]) => unknown
 
@@ -120,15 +122,16 @@ export function normalizeStatus(value: unknown, fallback: ProxyState): ProxyStat
     : Array.isArray(state.proxies)
       ? state.proxies
       : []
+  const entriesByID = new Map(state.proxies.map((entry) => [entry.id, entry]))
 
   const proxies = rawProxies
-    .map((candidate) => normalizeView(candidate, activeID))
+    .map((candidate) => normalizeView(candidate, activeID, entriesByID))
     .filter((view): view is ProxyView => view !== null)
     .map((view) => ({ ...view, active: view.id === activeID }))
 
   const active =
     proxies.find((view) => view.id === activeID) ??
-    normalizeView(value.active, activeID) ??
+    normalizeView(value.active, activeID, entriesByID) ??
     null
 
   const bridgeValue = isRecord(value.bridge) ? value.bridge : undefined
@@ -146,6 +149,8 @@ export function normalizeStatus(value: unknown, fallback: ProxyState): ProxyStat
   const envApplied =
     typeof envAppliedValue === "boolean" ? envAppliedValue : enabled && bridgePort !== null
 
+  const lastError = stringValue(value.lastError) ?? stringValue(value.error)
+
   return {
     enabled,
     activeID,
@@ -155,15 +160,23 @@ export function normalizeStatus(value: unknown, fallback: ProxyState): ProxyStat
     envApplied,
     noProxy: stringValue(value.noProxy) ?? state.noProxy,
     probe: stringValue(value.probe) ?? state.probe,
-    lastError: stringValue(value.lastError) ?? stringValue(value.error) ?? null,
+    lastError: lastError ? redactCredentials(lastError) : null,
   }
 }
 
-function normalizeView(candidate: unknown, activeID: string | null): ProxyView | null {
+function normalizeView(
+  candidate: unknown,
+  activeID: string | null,
+  entriesByID?: ReadonlyMap<string, ProxyEntry>,
+): ProxyView | null {
   if (!isRecord(candidate)) return null
   const id = stringValue(candidate.id)
   if (!id) return null
   const name = stringValue(candidate.name)?.trim() ?? ""
+  const stored = entriesByID?.get(id)
+  // Use the persisted URL so credentials are shown as `***` rather than
+  // disappearing entirely when the manager status already stripped them.
+  const rawURL = stored?.url ?? stringValue(candidate.url)
   const url = stringValue(candidate.url)
   const kind = isProxyKind(candidate.kind) ? candidate.kind : undefined
   const host = stringValue(candidate.host)
@@ -172,25 +185,25 @@ function normalizeView(candidate: unknown, activeID: string | null): ProxyView |
   if (url && kind && host && port !== undefined) {
     return {
       id,
-      name: name || `${host}:${port}`,
+      name: name || stored?.name?.trim() || `${host}:${port}`,
       kind,
       host,
       port,
-      url: maskURL(url),
+      url: maskURL(rawURL ?? url),
       active: id === activeID,
     }
   }
-  if (!url) return null
+  if (!rawURL) return null
 
   try {
-    const parsed = parseProxy({ id, name: name || id, url })
+    const parsed = parseProxy({ id, name: name || stored?.name || id, url: rawURL })
     return {
       id,
       name: name || `${parsed.host}:${parsed.port}`,
       kind: parsed.kind,
       host: parsed.host,
       port: parsed.port,
-      url: maskURL(url),
+      url: maskURL(rawURL),
       active: id === activeID,
     }
   } catch {
@@ -271,12 +284,13 @@ export function adaptManager(raw: unknown, store: StoreLike): ProxyManagerServic
 
     async add(input) {
       const add = requireMethod("add")
+      const url = normalizeProxyURL(input.url).toString()
       const result =
         add.length >= 2
-          ? await add.call(target, input.name, input.url, input.use)
-          : await add.call(target, input)
+          ? await add.call(target, input.name, url, input.use)
+          : await add.call(target, { ...input, url })
       const status = await afterMutation(result)
-      const id = idFromResult(result) ?? resolveProxyRef(store.state.proxies, input.url)?.id
+      const id = idFromResult(result) ?? resolveProxyRef(store.state.proxies, url)?.id
       if (!id) throw new Error("Proxy was added but the manager did not return its id")
       return { id, status }
     },
@@ -285,11 +299,12 @@ export function adaptManager(raw: unknown, store: StoreLike): ProxyManagerServic
       const update = requireMethod("update")
       const patch: Record<string, string> = {}
       if (input.name !== undefined) patch.name = input.name
-      if (input.url !== undefined) patch.url = input.url
+      if (input.url !== undefined) patch.url = normalizeProxyURL(input.url).toString()
+      const normalized = { ...input, ...patch }
       const result =
         update.length >= 2
           ? await update.call(target, input.id, patch)
-          : await update.call(target, input)
+          : await update.call(target, normalized)
       return afterMutation(result)
     },
 

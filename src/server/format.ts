@@ -45,13 +45,18 @@ function formatProxies(status: ProxyStatus): string[] {
   return [`Proxies (${status.proxies.length}):`, ...status.proxies.map((proxy) => formatProxyLine(proxy, status.activeID))]
 }
 
+function formatNoProxy(value: string): string {
+  const list = oneLine(value)
+  return list ? `${list} (loopback always bypassed)` : "(none; loopback always bypassed)"
+}
+
 function commonLines(status: ProxyStatus): string[] {
   const bridge = status.bridgePort === null ? "not running" : `127.0.0.1:${status.bridgePort}`
   const lines = [
     `Proxy manager: ${status.enabled ? "enabled" : "disabled"}`,
     formatActive(status),
     `Bridge: ${bridge}`,
-    `NO_PROXY: ${oneLine(status.noProxy) || "(none)"}`,
+    `NO_PROXY: ${formatNoProxy(status.noProxy)}`,
     `Probe: ${oneLine(status.probe) || "(default)"}`,
   ]
   if (status.lastError) lines.push(`Last error: ${redactCredentials(oneLine(status.lastError))}`)
@@ -74,7 +79,7 @@ export function formatList(status: ProxyStatus): string {
     ...formatProxies(status),
     formatActive(status),
     `Bridge: ${status.bridgePort === null ? "not running" : `127.0.0.1:${status.bridgePort}`}`,
-    `NO_PROXY: ${oneLine(status.noProxy) || "(none)"}`,
+    `NO_PROXY: ${formatNoProxy(status.noProxy)}`,
     `Probe: ${oneLine(status.probe) || "(default)"}`,
     ...(status.lastError ? [`Last error: ${redactCredentials(oneLine(status.lastError))}`] : []),
     "Changes apply to new requests immediately.",

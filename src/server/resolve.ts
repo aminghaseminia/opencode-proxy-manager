@@ -1,5 +1,5 @@
 import type { ProxyEntry } from "../proxy/types.js"
-import { normalizeProxyInput } from "../proxy/types.js"
+import { normalizeProxyURL } from "./url.js"
 
 /**
  * Resolve a user supplied proxy reference.
@@ -25,12 +25,9 @@ export function resolveProxyRef(proxies: readonly ProxyEntry[], ref: string): Pr
   if (byURL) return byURL
 
   try {
-    // A non-special scheme such as socks5:// needs a slash before WHATWG URL
-    // treats the authority as a path, so make the trailing slash explicit.
-    const candidate = /^[a-z][a-z0-9+.-]*:\/\/[^/]+$/i.test(value) ? `${value}/` : value
     // Stored URLs are normalized on write, but the trailing slash is not
     // meaningful for a proxy endpoint. Compare the canonical forms.
-    const normalized = stripTrailingSlash(normalizeProxyInput(candidate).toString())
+    const normalized = stripTrailingSlash(normalizeProxyURL(value).toString())
     return proxies.find((proxy) => stripTrailingSlash(proxy.url) === normalized)
   } catch {
     return undefined

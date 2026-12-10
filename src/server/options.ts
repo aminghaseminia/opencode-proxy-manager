@@ -1,5 +1,5 @@
-import { normalizeProxyInput } from "../proxy/types.js"
 import type { CoreManagerOptions } from "./core.js"
+import { normalizeProxyURL } from "./url.js"
 
 export interface ProxyPluginOptions extends CoreManagerOptions {
   debug: boolean
@@ -27,7 +27,7 @@ export function parsePluginOptions(
         continue
       }
       try {
-        const url = normalizeProxyInput(candidate.url)
+        const url = normalizeProxyURL(candidate.url)
         const name = typeof candidate.name === "string" && candidate.name.trim() ? candidate.name.trim() : undefined
         proxies.push({ url: url.toString(), ...(name === undefined ? {} : { name }) })
       } catch {

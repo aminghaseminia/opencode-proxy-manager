@@ -1,6 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { resolveProxyRef, requireProxyRef } from "../../src/server/resolve.js"
+import { normalizeProxyURL } from "../../src/server/url.js"
 import type { ProxyEntry } from "../../src/proxy/types.js"
 
 const proxies: readonly ProxyEntry[] = [
@@ -53,5 +54,17 @@ describe("resolveProxyRef", () => {
   it("requireProxyRef throws a concise error", () => {
     assert.throws(() => requireProxyRef(proxies, "missing"), /Proxy not found: missing/)
     assert.throws(() => requireProxyRef(proxies, ""), /Proxy not found: \(empty reference\)/)
+  })
+})
+
+describe("normalizeProxyURL", () => {
+  it("accepts an authority-only SOCKS URL without a trailing slash", () => {
+    assert.equal(normalizeProxyURL("socks5://127.0.0.1:1080").toString(), "socks5://127.0.0.1:1080/")
+    assert.equal(normalizeProxyURL("socks5h://user:pass@127.0.0.1:1080").toString(), "socks5h://user:pass@127.0.0.1:1080/")
+  })
+
+  it("keeps normal http URLs and the web alias working", () => {
+    assert.equal(normalizeProxyURL("http://proxy.example.com:8080").toString(), "http://proxy.example.com:8080/")
+    assert.equal(normalizeProxyURL("web://proxy.example.com:8080").toString(), "http://proxy.example.com:8080/")
   })
 })

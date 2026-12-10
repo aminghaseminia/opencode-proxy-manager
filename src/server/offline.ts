@@ -1,3 +1,4 @@
+import { redactCredentials } from "./format.js"
 import type { ProxyManagerService, StoreLike } from "./manager-contract.js"
 import { statusFromState } from "./manager.js"
 
@@ -7,12 +8,13 @@ import { statusFromState } from "./manager.js"
  * and the user can repair configuration without OpenCode failing to start.
  */
 export function createOfflineManager(store: StoreLike, reason: string): ProxyManagerService {
+  const safeReason = redactCredentials(reason)
   const unavailable = (): never => {
-    throw new Error(`Proxy manager is unavailable: ${reason}`)
+    throw new Error(`Proxy manager is unavailable: ${safeReason}`)
   }
 
   return {
-    status: async () => statusFromState(store.state, { enabled: false, lastError: reason }),
+    status: async () => statusFromState(store.state, { enabled: false, lastError: safeReason }),
     entries: async () => store.state.proxies,
     add: async () => unavailable(),
     update: async () => unavailable(),
