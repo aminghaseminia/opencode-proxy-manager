@@ -1,4 +1,4 @@
-import { Rpc } from "@opencode/plugin/rpc"
+import type { Rpc } from "@opencode/plugin/rpc"
 import type { ProxyKind } from "./proxy/types.js"
 
 export interface ProxyView {
@@ -96,7 +96,7 @@ const TestResultSchema = {
   additionalProperties: false,
 } as const
 
-export const ProxyRpc = Rpc.define({
+export const ProxyRpc = {
   id: "proxy-manager",
   methods: {
     status: {
@@ -186,6 +186,6 @@ export const ProxyRpc = Rpc.define({
     },
   },
   events: {},
-})
+} satisfies Rpc.PortableDefinition
 
 export type ProxyRpcDefinition = typeof ProxyRpc
