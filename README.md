@@ -605,7 +605,7 @@ npm run test:unit
 The integration suite can exercise a real SOCKS5 proxy:
 
 ```bash
-OPencode_PROXY_TEST_SOCKS=socks5://127.0.0.1:1080 npm run test:integration
+OPENCODE_PROXY_TEST_SOCKS=socks5://127.0.0.1:1080 npm run test:integration
 ```
 
 The end-to-end suite (`npm run test:e2e`) drives a real `opencode serve` through
