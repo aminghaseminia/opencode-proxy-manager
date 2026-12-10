@@ -15,6 +15,11 @@ interface AddedProxy {
   readonly status: ProxyStatus
 }
 
+/** The RPC contract wraps mutating/read results in `{ status }`. */
+interface StatusEnvelope {
+  readonly status: ProxyStatus
+}
+
 interface ProxyActions {
   readonly status: () => Promise<ProxyStatus | undefined>
   readonly add: (input: {
@@ -63,13 +68,18 @@ function createProxyActions(context: Context): ProxyActions {
     }
   }
 
+  async function guardStatus(call: () => Promise<unknown>): Promise<ProxyStatus | undefined> {
+    const result = await guard<StatusEnvelope>(call)
+    return result?.status
+  }
+
   return {
-    status: () => guard<ProxyStatus>(() => rpc.status({})),
+    status: () => guardStatus(() => rpc.status({})),
     add: (input) => guard<AddedProxy>(() => rpc.add(input)),
-    remove: (input) => guard<ProxyStatus>(() => rpc.remove(input)),
-    use: (input) => guard<ProxyStatus>(() => rpc.use(input)),
-    disable: () => guard<ProxyStatus>(() => rpc.disable({})),
-    setNoProxy: (input) => guard<ProxyStatus>(() => rpc.setNoProxy(input)),
+    remove: (input) => guardStatus(() => rpc.remove(input)),
+    use: (input) => guardStatus(() => rpc.use(input)),
+    disable: () => guardStatus(() => rpc.disable({})),
+    setNoProxy: (input) => guardStatus(() => rpc.setNoProxy(input)),
     test: (input) => guard<ProxyTestResult>(() => rpc.test(input)),
   }
 }
