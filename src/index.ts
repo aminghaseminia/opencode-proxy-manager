@@ -54,7 +54,11 @@ export default define({
         },
         healthy: async (candidate) => {
           try {
-            await candidate.status()
+            const status = await candidate.status()
+            if (status.enabled && status.activeID !== null && status.bridgePort === null) {
+              warn("existing proxy manager is enabled but has no bridge; recreating it")
+              return false
+            }
             return true
           } catch (error) {
             warn(`existing proxy manager failed its health check: ${errorText(error)}`)
