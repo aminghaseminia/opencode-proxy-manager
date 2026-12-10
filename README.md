@@ -8,8 +8,8 @@ the TUI or from an agent chat without restarting OpenCode.
 The plugin works at the network layer. It points OpenCode at a small,
 authenticated loopback proxy (the **bridge**), and the bridge forwards each
 connection through the proxy you selected. That is why it covers every provider
-and every model request, including streaming and WebSocket traffic, without
-per-provider configuration.
+and every model request, including streaming and WebSocket-over-TLS (WSS)
+traffic, without per-provider configuration.
 
 > Local plugin, installed from a checkout. OpenCode v2.2 or newer with its
 > Bun-based server is required. See [Requirements](#requirements).
@@ -68,7 +68,7 @@ OpenCode or configuring each provider separately.
 | --- | --- |
 | OpenCode | v2.2.0 or newer. Check with `opencode --version`. |
 | Server runtime | The Bun-based OpenCode server. Live switching relies on Bun reading the proxy variables per request. |
-| Node.js | Node 20 or newer for `scripts/install-local.sh --write` and for development. Not needed to run the plugin itself. |
+| Node.js | Node 20 or newer for `scripts/install-local.sh --write`/`--remove` and for development. Not needed to run the plugin itself. |
 | Shell | The installer is a POSIX `sh` script (macOS and Linux). On Windows, edit `opencode.json` by hand. |
 
 ### Node build note
@@ -140,8 +140,9 @@ Start OpenCode and type:
 /proxy
 ```
 
-Add a proxy, test it, then select **Use** or **Enable**. To check the state at
-any time, type `/proxy-status` or ask the agent to call `proxy_status`.
+Add a proxy, confirm **Use it now**, then choose **Test active proxy** to check
+the configured probe. To check the state at any time, type `/proxy-status` or
+ask the agent to call `proxy_status`.
 
 > If `opencode` is running with `--standalone` or `serve`, there is no managed
 > service to restart. The plugin loads when that process starts.
@@ -198,7 +199,7 @@ restarts.
 | --- | --- |
 | **Add** | Stores a proxy entry. It does not change routing unless you enable it. |
 | **Use / switch** | Makes an entry active and starts routing new requests through it. |
-| **Enable** | Starts routing through the active entry. With an ID, selects that entry first. |
+| **Enable** | Starts routing through the active entry. With a reference (ID, name or URL), selects that entry first. |
 | **Disable** | Stops routing through the bridge, clears the proxy environment variables and restores the `NO_PROXY` value captured at startup. The proxy list and active selection remain. |
 | **Remove** | Deletes an entry. If it was active, routing is disabled. |
 | **Test** | Opens a connection through the selected proxy to the probe target without changing the active route. |
@@ -217,49 +218,61 @@ established through the previous route.
 
 The TUI part of the plugin adds one menu and one status command:
 
-- **`/proxy`** opens the proxy manager. From there you can list entries, add or
-  edit a proxy, remove one, enable/disable routing, test connectivity, and edit
-  the `NO_PROXY` list.
-- **`/proxy-status`** shows the current state without opening the menu: enabled
-  or disabled, active proxy, bridge port, whether the environment is applied,
-  the effective `NO_PROXY`, probe target and the last error.
-- **Command palette** — open the palette and search for **Proxy** to run the
-  same actions without typing the slash command.
+- **`/proxy`** (also `/proxies` and `/proxy-manager`) opens the proxy manager.
+  From there you can switch to a saved entry, add a proxy, remove one, test the
+  active proxy, set `NO_PROXY`, and disable routing.
+- **`/proxy-status`** shows a compact state line: enabled or disabled, the
+  active proxy, its kind, and its host and port.
+- **Command palette** — search for **Proxy manager** or **Proxy status** to run
+  the same commands without typing the slash command.
 
-Status fields to know:
-
-| Field | Meaning |
-| --- | --- |
-| `enabled` | Routing through the bridge is on. |
-| `active` | The selected entry, with credentials masked. |
-| `bridgePort` | Loopback port of the running bridge, or `null` when stopped. |
-| `envApplied` | `HTTP_PROXY`/`HTTPS_PROXY` currently point at the plugin. |
-| `noProxy` | Effective bypass list, including automatic loopback entries. |
-| `probe` | `host:port` used by the connectivity test. |
-| `lastError` | The most recent bridge or upstream failure. |
+Selecting a proxy in the menu makes it active and enables routing. There is no
+separate "enable" step. The detailed `proxy_status` tool (below) shows the
+bridge port, `NO_PROXY`, probe target and last error; the TUI status line is
+deliberately short.
 
 ## Agent tools
 
 The server part registers tools that map to the same operations as the TUI.
 They are ordinary OpenCode tools, so normal tool permissions and policies
-apply. IDs are returned by `proxy_status`; plugin options use names instead.
+apply. Every argument named `id` accepts a proxy **ID, name, or exact URL**.
+IDs are UUIDs shown by `proxy_status` and `proxy_list`; names are usually easier
+to type.
 
 ### `proxy_status`
 
-Returns the full state. No arguments.
+Returns the full state, including the bridge and `NO_PROXY` details. No
+arguments.
 
 ```json
 {}
 ```
 
-The result includes `enabled`, `activeID`, `active`, `proxies`, `bridgePort`,
-`envApplied`, `noProxy`, `probe` and `lastError`. Each proxy has an `id`, `name`,
-`kind`, masked `url`, `host`, `port` and `active` flag.
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Routing through the bridge is on. |
+| `active` | The selected entry, with credentials masked. |
+| `proxies` | All saved entries, each with `id`, `name`, `kind`, masked `url`, `host`, `port` and `active`. |
+| `bridgePort` | Loopback port of the running bridge, or `null` when stopped. |
+| `noProxy` | Effective bypass list, including automatic loopback entries. |
+| `probe` | `host:port` used by the connectivity test. |
+| `lastError` | The most recent manager operation or bridge-start failure. Per-request tunnel errors are logged by the bridge. |
+
+### `proxy_list`
+
+Lists saved proxies in a compact form, with the active marker and the same
+bridge and `NO_PROXY` summary. No arguments. Use it when the agent only needs
+the list and IDs.
+
+```json
+{}
+```
 
 ### `proxy_add`
 
 Stores a proxy. Arguments: `url` (required), `name` (optional), `use` (optional,
-default `false`).
+default `false`). A blank name defaults to `host:port`. Adding a URL that is
+already saved is rejected.
 
 ```json
 {
@@ -279,39 +292,41 @@ Changes an entry's name or URL. Arguments: `id` (required), `name` or `url`
 
 ```json
 {
-  "id": "px_01H...",
+  "id": "corp-web",
   "name": "corp-web-v2",
   "url": "https://username:password@proxy.example.com:8443"
 }
 ```
 
-Updating the active entry restarts the bridge with the new upstream.
+Updating the active entry's URL restarts the bridge with the new upstream.
+Renaming the active entry does not interrupt traffic.
 
 ### `proxy_remove`
 
 Removes an entry. Argument: `id`.
 
 ```json
-{ "id": "px_01H..." }
+{ "id": "corp-web" }
 ```
 
-Removing the active entry disables routing.
+Removing the active entry disables routing first, then deletes it.
 
 ### `proxy_use`
 
 Selects an entry and enables routing through it. Argument: `id`.
 
 ```json
-{ "id": "px_01H..." }
+{ "id": "corp-web" }
 ```
 
 ### `proxy_enable`
 
 Enables routing. Argument: `id` (optional). With an ID it selects that entry
-first; without one it uses the current active entry.
+first. Without one it uses the current active entry, or the first saved entry if
+nothing is active.
 
 ```json
-{ "id": "px_01H..." }
+{}
 ```
 
 ### `proxy_disable`
@@ -341,19 +356,19 @@ active proxy) and `target` (optional; defaults to the configured probe).
 
 ```json
 {
-  "id": "px_01H...",
+  "id": "corp-web",
   "target": "api.openai.com:443"
 }
 ```
 
-Returns `ok`, `target`, `latencyMs` and `error`. The test verifies that the proxy
-can reach the target; it does not send model requests or change the active
-route.
+Returns `ok`, `target`, `latencyMs` and `error`. The test opens a tunnel through
+the proxy and closes it; it does not send a model request or change the active
+route. For HTTP/HTTPS proxies it reports credential failures (407) explicitly.
 
 ## Plugin options
 
-Options seed the manager on first load and can configure it without opening the
-TUI:
+Options can preconfigure the manager without opening the TUI. Existing state
+wins, as described below.
 
 ```jsonc
 {
@@ -379,17 +394,30 @@ TUI:
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `proxies` | array of `{ name, url }` | `[]` | Initial named entries. |
-| `active` | string | none | Name of the entry to select. Must match a `name` in `proxies` or in stored state. |
-| `enabled` | boolean | `false` | Enable routing after the initial load. |
-| `noProxy` | string | `""` | Extra comma-separated bypass hosts. Loopback is added automatically. |
-| `probe` | string | `api.openai.com:443` | Default `host:port` for connectivity tests. |
+| `proxies` | array of `{ name?, url }` | `[]` | Entries added whenever their URL is not already stored. |
+| `active` | string | none | Entry to select when there is no active selection yet. Accepts a name, ID or exact URL. |
+| `enabled` | boolean | `false` | Enable routing while the stored proxy list is still empty. |
+| `noProxy` | string | `""` | Extra bypass hosts while the stored proxy list is still empty. Loopback is added automatically. |
+| `probe` | string | `api.openai.com:443` | Default `host:port` while the stored proxy list is still empty. |
 | `debug` | boolean | `false` | Verbose lifecycle logging. Credentials and bodies stay out of logs. |
 
-Options are **bootstrap values**. On the first run they seed the stored state.
-After that, changes made in `/proxy` or through agent tools are persisted and
-take precedence over the options block. To change a running installation, use
-the UI or tools; editing options alone will not override stored state.
+Options are **bootstrap-oriented**, and existing state wins:
+
+- **`proxies`** is merged on every load. An option entry is added if its URL is
+  not already saved. This also means a proxy deleted in `/proxy` will reappear
+  after the next restart while it is still listed in `proxies`. Remove it from
+  both places.
+- **`active`** is used only when there is no active selection (`activeId` is
+  null), or on the very first run. Changing it does not override a selection
+  made in the UI.
+- **`enabled`**, **`noProxy`** and **`probe`** are applied only while the stored
+  proxy list is empty. After the first entry exists, manage them in `/proxy` or
+  with the tools. Editing these options later has no effect.
+- **`debug`** is read on every load.
+
+If `enabled` is true but no entry can be selected (for example, `active` does not
+match and no entry is active), routing stays disabled. Check the status instead
+of assuming the option took effect.
 
 A complete commented example, including a custom provider, is in
 [`examples/opencode.jsonc`](examples/opencode.jsonc).
@@ -423,12 +451,14 @@ A complete commented example, including a custom provider, is in
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `/proxy` is not available | Plugin not loaded by the server | Check the config path, run `opencode service restart`, then `tail` the log. |
-| Requests still go direct while status says enabled | `envApplied` is false or the bridge stopped | Check `/proxy-status` and `lastError`; disable and enable again. |
-| `407 Proxy Authentication Required` | Missing or wrong upstream credentials | Add `user:password@`, percent-encode special characters, and test again. |
+| Requests still go direct while status says enabled | The bridge is not listening, or another plugin overwrote the environment | Ask the agent for `proxy_status`; if `bridgePort` is `null`, disable and enable again. |
+| `407 Proxy Authentication Required` | Missing or wrong upstream credentials | Add `user:password@`, percent-encode special characters, and run `proxy_test`. |
+| `502` on model requests after adding credentials | The upstream proxy answered `407` to `CONNECT` | Run `proxy_test`; it reports the 407 reason explicitly. |
 | Certificate error through a corporate proxy | TLS inspection or private CA | Set `NODE_EXTRA_CA_CERTS` for the service and restart. |
 | Local Ollama/LM Studio requests fail | Local host is being sent through the proxy | Add its hostname to `NO_PROXY` (loopback is automatic). |
-| SOCKS5 proxy has no effect | Plugin is disabled; Bun ignores `socks5://` in env | Enable the proxy in `/proxy`; do not set `socks5://` in `HTTPS_PROXY`. |
+| SOCKS5 proxy has no effect | Plugin is disabled; Bun ignores `socks5://` in env | Select the entry in `/proxy`; do not set `socks5://` in `HTTPS_PROXY`. |
 | `ECONNREFUSED 127.0.0.1:<port>` | Stale bridge or old in-flight connection | Retry; disable/enable to restart the bridge. |
+| A removed proxy comes back after restart | It is still listed in the plugin's `proxies` options | Remove it from the options block as well as from the UI. |
 | Works in TUI but not in a shell command | CLI and service have different environments | Check `opencode service status` and the CLI's own proxy variables. |
 
 Detailed causes and safe inspection commands are in
@@ -448,7 +478,8 @@ These are properties of the design, not bugs to report:
 
 - **Single point of failure.** While enabled, the bridge is in the path of every
   model request. If it crashes, requests fail until the plugin reloads or you
-  disable/enable it. The manager reports `lastError`.
+  disable/enable it. Bridge startup failures appear in `lastError`; per-request
+  tunnel errors are written to the log.
 - **New connections only.** A switch affects new requests. Streams already in
   flight finish on the old route.
 - **One active proxy.** There is no load balancing or automatic failover between

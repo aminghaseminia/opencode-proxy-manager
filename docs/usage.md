@@ -23,23 +23,24 @@ The examples below use placeholders:
 - `proxy.example.com` — your proxy host.
 - `username` / `password` — replace them and percent-encode reserved
   characters.
-- `px_...` — an ID returned by `proxy_status`; do not type it literally.
+- `corp-web` or a UUID — a proxy reference. Tool arguments named `id` accept a
+  proxy ID, name, or exact URL; names are easier to type.
 
 ## Add your first proxy
 
 ### From the TUI
 
 1. Type `/proxy`.
-2. Choose **Add proxy**.
-3. Enter a URL. A bare `host:port` is treated as `http://host:port`.
-4. Give it a short name, for example `corp-web`.
-5. Save.
-6. Select the entry and choose **Use** (or **Enable** if it is already active).
-7. Choose **Test** and accept the default probe, or enter a target such as
-   `api.openai.com:443`.
+2. Choose **Add proxy…**.
+3. Enter an optional name. Leave it blank to use `host:port`.
+4. Enter a URL. A bare `host:port` is treated as `http://host:port`.
+5. Confirm **Use it now** to select and enable it. Choosing **Not now** only
+   stores the entry.
+6. Choose **Test active proxy** to check it against the configured probe.
 
-A successful test reports `ok` and a latency. Routing is not changed by the
-test; use **Use** or **Enable** to route traffic.
+The menu has no separate "save" or "enable" step: selecting a proxy uses it and
+enables routing. To test a different target, use the `proxy_test` tool (see
+below); the TUI test always uses the active proxy and the configured probe.
 
 ### From an agent chat
 
@@ -88,12 +89,13 @@ variables yourself; the plugin owns them while it is enabled.
 
 ## Switch proxies
 
-1. `/proxy` → select another entry → **Use**.
+1. `/proxy` → select another entry. Selecting it makes it active and enables
+   routing.
 2. Or call:
 
 ```jsonc
 // proxy_use
-{ "id": "px_..." }
+{ "id": "corp-web" }
 ```
 
 The switch is immediate for new requests:
@@ -124,7 +126,8 @@ Disabling:
 - keeps the proxy list and the active selection.
 
 The next request goes direct (or through whatever proxy environment was present
-before the plugin started). Re-enable later with **Enable** or `proxy_use`.
+before the plugin started). Re-enable later by selecting the entry in `/proxy` or
+calling `proxy_use`.
 
 Disabling is not the same as removing. To remove a single entry, use **Remove**
 or `proxy_remove`; to unload the plugin entirely, see
@@ -144,7 +147,7 @@ active route.
 ```jsonc
 // Test a specific entry against an internal gateway
 {
-  "id": "px_...",
+  "id": "corp-web",
   "target": "llm.internal.example.com:443"
 }
 ```
@@ -164,8 +167,9 @@ provider request will succeed. If the probe passes but model requests fail,
 check the certificate and upstream logs; see
 [Troubleshooting](troubleshooting.md).
 
-Change the default probe in the plugin options (`probe`) or let the TUI prompt
-for a target.
+The TUI **Test active proxy** action always uses the active proxy and the
+configured probe. Use the `proxy_test` tool when you need a different entry or
+target.
 
 ## Use it from agent chat
 
@@ -174,7 +178,7 @@ The `proxy_*` tools are ordinary OpenCode tools. A typical conversation:
 ```text
 You: Switch to the "ssh-socks" proxy and test api.anthropic.com:443.
 
-Agent: (calls proxy_status to find the ID, then proxy_use, then proxy_test)
+Agent: (calls proxy_use with "ssh-socks", then proxy_test)
        Switched to ssh-socks (socks5h://127.0.0.1:1080). The test to
        api.anthropic.com:443 succeeded in 84 ms.
 ```
@@ -187,9 +191,9 @@ Useful prompts:
 - "Disable the proxy and tell me if traffic is direct."
 - "Add `host.docker.internal` to NO_PROXY."
 
-The agent needs the entry ID for update, remove and use. It gets IDs from
-`proxy_status`; `proxy_enable` can use the current active entry without an ID.
-Tools return masked URLs, so credentials are not echoed into the chat.
+Tool arguments accept a proxy ID, name or exact URL, so the agent can use the
+name from the list. IDs come from `proxy_status` or `proxy_list`. Tools return
+masked URLs, so credentials are not echoed into the chat.
 
 If you do not want an agent to change network settings, restrict the tools with
 OpenCode permissions or policies. A user who can run the tools can redirect all
@@ -224,22 +228,22 @@ configured, for example in a provisioning script or a shared team config.
 
 Rules to remember:
 
-- `active` is matched against the entry **name**, not the ID.
-- `proxies` entries are `{ "name": "...", "url": "..." }`.
-- `enabled: true` starts routing after the initial load. If `active` is missing
-  or does not match, the plugin cannot enable routing and reports the problem in
-  `lastError`.
+- `active` is matched against a name, ID or exact URL, but it only takes effect
+  when no active selection exists or on the first run.
+- `proxies` entries are `{ "name": "...", "url": "..." }`; `name` is optional.
+- Entries from `proxies` are added on every load when their URL is not already
+  saved. Removing one in `/proxy` brings it back on the next restart unless you
+  also remove it from the options.
+- `enabled`, `noProxy` and `probe` are applied only while the stored proxy list
+  is empty. Once you have saved an entry, change them in `/proxy` or with tools.
 - The loopback entries `127.0.0.1`, `localhost` and `::1` are always added to
   `NO_PROXY`; you only provide extra hosts.
 - `debug: true` adds lifecycle detail to the log. Credentials and bodies are
   still masked.
 
-**Options are bootstrap values.** They seed the state on the first load. After
-that, the state stored by OpenCode is authoritative: changes made in `/proxy` or
-through tools win. Editing the options block later does not overwrite an
-existing selection. To change a running installation, use the UI or tools.
-
-The complete commented example is
+If `enabled: true` is set but `active` does not match and nothing is active, the
+plugin stays disabled. Check `proxy_status` rather than assuming the option was
+applied. The complete commented example is
 [`examples/opencode.jsonc`](../examples/opencode.jsonc).
 
 ## Multiple profiles
@@ -253,9 +257,10 @@ ssh-socks   socks5h://127.0.0.1:1080
 home        http://192.0.2.10:3128
 ```
 
-Give each a distinct `name`; names are how options select an entry, while tools
-use IDs. Switch with **Use** or `proxy_use`. The change applies to all providers
-and all new requests.
+Give each a distinct `name`. Options and tools can both refer to a name; tools
+also accept an ID or the exact URL. Select an entry in `/proxy`, or call
+`proxy_use` with its name. The change applies to all providers and all new
+requests.
 
 Two limits are worth knowing:
 
@@ -283,7 +288,7 @@ extra configuration:
 | LAN server | `http://192.0.2.50:8000/v1` | Add `192.0.2.50` or its hostname. |
 | mDNS server | `http://workstation.local:8000/v1` | Add `workstation.local`. |
 
-Add the extra host with `/proxy` → **Edit NO_PROXY**, or:
+Add the extra host with `/proxy` → **Set NO_PROXY…**, or:
 
 ```jsonc
 // proxy_set_no_proxy
@@ -296,9 +301,9 @@ Then verify with `/proxy-status`: the `noProxy` field should include your host.
 Make a request to the local model. If it fails only while the proxy is enabled,
 the host is probably still going through the proxy.
 
-Do not use `NO_PROXY=*` as a shortcut. It bypasses every destination, including
-the remote providers you wanted to proxy, and it hides mistakes instead of
-fixing them.
+Avoid `NO_PROXY=*`. When a runtime interprets it as "bypass everything", it
+defeats the proxy, including the remote providers you wanted to proxy, and it
+hides mistakes instead of fixing them.
 
 ## Corporate proxy with authentication
 
@@ -410,7 +415,7 @@ Steps:
 1. Start the SSH tunnel.
 2. `/proxy` → **Add proxy** → `socks5h://127.0.0.1:1080` → name it `ssh-socks`.
 3. Test against `api.openai.com:443`.
-4. **Use** the entry.
+4. Select the entry to make it active.
 
 Why the plugin is needed: if you set `HTTPS_PROXY=socks5h://...` in the service
 environment, Bun ignores the SOCKS URL. The plugin's bridge speaks SOCKS5 to the
@@ -457,7 +462,8 @@ Guidance:
 
 - **Use hostnames, not CIDR ranges.** `10.0.0.0/8` is not reliably interpreted
   as a network range. List the hosts you actually use.
-- **Ports are not part of the match.** Add `llm.internal.example.com`, not
+- **List hosts without ports.** Common `NO_PROXY` implementations match
+  hostnames, not `host:port` pairs. Add `llm.internal.example.com`, not
   `llm.internal.example.com:8000`.
 - **`*` is a blunt instrument.** Avoid it; it bypasses every destination.
 - **The list is global.** It applies to every proxy entry. Update it when you
@@ -465,7 +471,7 @@ Guidance:
 - **Matching happens before DNS.** A name in `NO_PROXY` is checked as written;
   an IP address in `NO_PROXY` will not match a request that used a hostname.
 
-Set the list from the TUI (`/proxy` → **Edit NO_PROXY**) or with
+Set the list from the TUI (`/proxy` → **Set NO_PROXY…**) or with
 `proxy_set_no_proxy`. The effective list, including the automatic loopback
 entries, is shown in `proxy_status`.
 

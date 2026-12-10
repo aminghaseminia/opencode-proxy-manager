@@ -1,8 +1,8 @@
 # Troubleshooting
 
-Start with the state, not with the network. The plugin reports most failures in
-`proxy_status`, and the OpenCode log records load errors that the TUI cannot
-show.
+Start with the state, not with the network. The plugin reports startup and
+configuration failures in `proxy_status`, and the OpenCode log records
+request-time tunnel errors and load failures that the TUI cannot show.
 
 ## First checks
 
@@ -21,29 +21,31 @@ opencode api get /api/info
   also contains the **server** version, which can differ from the CLI version
   after an upgrade.
 
-Then open the TUI and check `/proxy-status`. The fields that matter most:
+Then open `/proxy` to see the saved entries and the active marker, or ask the
+agent to call `proxy_status` for the full state. The fields that matter most in
+that tool's output:
 
 | Field | What to check |
 | --- | --- |
 | `enabled` | Should be `true` when you expect proxying. |
 | `active` | Should be the entry you selected; `url` is masked. |
 | `bridgePort` | A number means the bridge is listening. `null` means it is stopped. |
-| `envApplied` | `true` means `HTTP_PROXY`/`HTTPS_PROXY` point at the bridge. |
 | `noProxy` | Should contain your local hosts plus the automatic loopback entries. |
-| `lastError` | The most recent failure. Read this before changing anything. |
+| `lastError` | The most recent manager operation or bridge-start failure. Per-request tunnel errors are in the log. |
 
-If `enabled` is `true` but `envApplied` is `false` or `bridgePort` is `null`,
-the bridge is not actually in the path. Disable and re-enable the proxy, or
-restart the service if that does not recover it.
+If `enabled` is `true` but `bridgePort` is `null`, the bridge is not actually in
+the path. Disable and re-enable the proxy, or restart the service if that does
+not recover it. The compact `/proxy-status` line shows enabled state, active
+proxy and host only; use `proxy_status` when you need the bridge port or error.
 
 ## Symptom table
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `/proxy` is not available | The server did not load the plugin, or the TUI part is missing | Check the config path, restart the service, inspect the log. |
-| `proxy_status` says enabled but requests go direct | `envApplied` is false, the bridge stopped, or another plugin overwrote the variables | Check the status fields, then disable/enable or restart. |
-| `407 Proxy Authentication Required` | Missing, wrong or unencoded upstream credentials; unsupported auth scheme | Add `user:password@`, percent-encode, confirm the proxy uses Basic. |
-| `502`, `503` or "tunnel failed" | Upstream host/port wrong, proxy down, DNS failure at the proxy, or TLS to an `https://` proxy failed | Test with `proxy_test`, check the upstream proxy logs, verify the URL and CA. |
+| `proxy_status` says enabled but requests go direct | The bridge is not listening, or another plugin overwrote the variables | Check `bridgePort` and `lastError`, then disable/enable or restart. |
+| `407 Proxy Authentication Required` | Missing, wrong or unencoded upstream credentials; unsupported auth scheme | Add `user:password@`, percent-encode, confirm the proxy uses Basic, and run `proxy_test`. |
+| `502` after credentials were added | The upstream proxy answered `407` to `CONNECT` | Run `proxy_test`; it reports the 407 reason explicitly. |
 | `ECONNREFUSED 127.0.0.1:<port>` | The bridge is no longer listening, often after a reload or crash | Retry; disable/enable; restart the service. |
 | `ECONNREFUSED <proxy host>:<port>` | The upstream proxy is down or the port is wrong | Start the proxy or correct the entry. |
 | SOCKS5 authentication failure | Wrong username/password, or the server expects a different method | Check the URL, encoding and server ACL; retry with `proxy_test`. |
@@ -52,6 +54,7 @@ restart the service if that does not recover it.
 | A switch appears to have no effect | The old stream is still finishing, or the request reused an established connection | Wait for the stream, then retry with a new request. |
 | TUI works but an agent tool does not | The tool call failed, or the agent lacks tool permission | Call `proxy_status` first; check tool permissions. |
 | Everything breaks after an OpenCode upgrade | CLI and server versions differ, or the plugin needs an update | Restart the service, update the checkout, reinstall dependencies. |
+| A removed proxy comes back after restart | It is still listed in the plugin's `proxies` options | Remove it from the options block as well as from the UI. |
 | The installer refuses to edit the config | The file is JSONC or invalid JSON | Remove comments or edit by hand; the installer only rewrites strict JSON. |
 
 ## The plugin is not listed
@@ -105,17 +108,21 @@ exports it, then restart OpenCode. The TUI part loads alongside the server part.
 
 Check these in order:
 
-1. **`envApplied` is false.** The bridge is not running, or the environment was
-   changed after the plugin applied it. Disable and enable again. If it stays
-   false, read `lastError`.
-2. **The bridge port is `null`.** The bridge failed to start. The manager should
-   have restored the previous route; the error is in `lastError`.
+1. **The bridge port is `null`.** Ask for `proxy_status`. The bridge is not
+   running, or failed to start. Disable and enable again; read `lastError` if it
+   stays null.
+2. **`lastError` names a recent failure.** The manager restores the previous
+   route when a bridge start fails. Fix the upstream and try again.
 3. **Another plugin or a service restart changed the environment.** Plugins that
    also set `HTTP_PROXY` can overwrite this one. Check the log for other network
    plugins, then disable/enable this one to reapply.
 4. **You are looking at a different server.** `--standalone`, `serve`, and the
    managed background service are separate processes. A proxy enabled in one is
    not enabled in another.
+
+Per-request tunnel failures (for example, an upstream proxy going down after the
+bridge started) are not written to `lastError`; the bridge logs them. Use
+`proxy_test` and the log for those.
 
 The CLI-to-service connection is never proxied. OpenCode adds `127.0.0.1`,
 `localhost` and `::1` to `NO_PROXY`, and the plugin adds them again. That is why
@@ -177,6 +184,11 @@ printenv NODE_EXTRA_CA_CERTS
 
 The upstream proxy rejected the credentials.
 
+An upstream `407` can reach you in two forms: a plain HTTP request relays the
+`407`, while a `CONNECT` tunnel turns it into a `502 Bad Gateway`. In both
+cases, `proxy_test` reports the 407 reason directly, so run it first if you are
+unsure which form you saw.
+
 1. Confirm the URL has `username:password@` before the host.
 2. Percent-encode reserved characters. `@` must be `%40`, `:` must be `%3A`,
    and a domain backslash must be `%5C`.
@@ -210,8 +222,8 @@ model provider. Check:
   can fail in the wrong mode.
 - **TLS to the proxy.** An `https://` proxy with a private CA needs
   `NODE_EXTRA_CA_CERTS`; see [Certificate errors](#certificate-errors).
-- **Authentication.** A `407` can be wrapped as a tunnel failure by some
-  clients; check the exact error in `lastError` or `proxy_test`.
+- **Authentication.** A `CONNECT` `407` is returned as a `502`; `proxy_test`
+  reports the upstream 407 reason. For plain HTTP, the 407 status is relayed.
 
 Use `proxy_test` with a known-good target before retrying the model request:
 

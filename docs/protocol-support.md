@@ -22,7 +22,7 @@ processes cannot use the bridge anonymously.
 | HTTPS destinations | Supported | TLS runs end-to-end between OpenCode and the destination. |
 | WSS (WebSocket over TLS) | Supported | Uses the same `CONNECT` path as HTTPS. |
 | Plain HTTP forwarding | Supported | Absolute-form proxy requests are forwarded; request bodies are not inspected. |
-| Plain `ws://` | Forwarded, not parsed | The HTTP `Upgrade` is relayed and the connection is then piped. An upstream proxy that rejects `Upgrade` will fail. |
+| Plain `ws://` (HTTP Upgrade) | Not supported | `Upgrade` and `Connection` are hop-by-hop headers and are not forwarded. Use WSS. |
 | Streaming responses and SSE | Supported | Bytes are streamed in both directions; responses are not buffered. |
 | HTTP/2 to an HTTPS destination | Pass-through | Negotiated end-to-end inside the TLS tunnel. The bridge does not speak HTTP/2 itself. |
 | HTTP/2 prior knowledge (`h2c`) | Not supported | Cleartext HTTP/2 to a proxy or destination is not implemented. |
@@ -82,12 +82,11 @@ and relays the HTTP request over it.
 
 - **WSS** works because it is HTTPS with an `Upgrade` header. OpenCode tunnels
   it with `CONNECT`, and the bridge relays the encrypted stream without parsing
-  WebSocket frames.
-- **Plain `ws://`** is sent as an HTTP `Upgrade` request. The bridge forwards the
-  request and, after a successful upgrade, pipes the connection. Frame-level
-  behavior is the endpoints' responsibility. Some corporate HTTP proxies block
-  or mishandle `Upgrade`; in that case use a WSS endpoint or a proxy that allows
-  WebSocket traffic.
+  WebSocket frames. This is the transport used by provider WebSocket mode.
+- **Plain `ws://` is not supported through the bridge.** A plain WebSocket
+  upgrade is an HTTP request whose `Upgrade` and `Connection` headers are
+  hop-by-hop; the bridge does not forward those headers, so the upgrade cannot
+  complete. Use a WSS endpoint.
 - The connectivity test (`proxy_test`) proves that the proxy can reach a
   `host:port` target. It does not perform a WebSocket handshake.
 
@@ -118,8 +117,10 @@ Percent-encode reserved characters in either credential:
 
 For HTTP and HTTPS proxies the bridge sends `Proxy-Authorization: Basic ...`
 preemptively. It does not wait for a `407`, prompt for credentials, or retry with
-a different scheme. A `407` from the upstream is passed back to OpenCode as an
-error.
+a different scheme. On a `CONNECT` tunnel, an upstream `407` is converted to a
+`502 Bad Gateway` for the model request; `proxy_test` reports the 407 reason
+directly. For plain HTTP, a `407` status is relayed, but the upstream
+`Proxy-Authenticate` header is treated as hop-by-hop and is not forwarded.
 
 For SOCKS5 proxies it uses username/password authentication (RFC 1929). SOCKS5
 GSSAPI authentication is not supported.

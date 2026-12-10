@@ -16,8 +16,9 @@
     {
       "package": "/absolute/path/to/opencode-proxy-manager",
       "options": {
-        // Seed the proxy list on the plugin's first run. Later changes made in
-        // /proxy are stored by OpenCode and take precedence.
+        // Entries are added whenever their URL is not already stored.
+        // Existing entries and the current selection win. If you remove one
+        // of these in /proxy, also remove it here or it returns on restart.
         "proxies": [
           {
             "name": "corp-web",
@@ -33,14 +34,16 @@
           }
         ],
 
-        // Select a proxy by its "name", not by host or array index.
+        // Select a proxy by its "name" (an ID or exact URL also works) when no
+        // active selection exists. An existing selection is not overridden.
         "active": "corp-web",
 
-        // Start with routing enabled after the first load. Set false to keep
+        // Applied only while the stored proxy list is empty. Set false to keep
         // the list but leave traffic direct.
         "enabled": true,
 
-        // Extra hosts that must bypass the proxy. Loopback entries are always
+        // Extra hosts that must bypass the proxy. Applied while the stored list
+        // is empty; later edits belong in /proxy. Loopback entries are always
         // added automatically. Add LAN model servers here.
         "noProxy": "localhost,127.0.0.1,::1,host.docker.internal,.internal.example.com",
 
