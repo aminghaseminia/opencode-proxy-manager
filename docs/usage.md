@@ -71,8 +71,8 @@ The equivalent calls are:
 ```
 
 `proxy_add` with `use: true` selects and enables the entry. Without `use`, the
-entry is stored but traffic stays direct until you call `proxy_use` or
-`proxy_enable`.
+entry is stored but traffic does not change. Select it later with `proxy_use`,
+or call `proxy_enable` with its name to select and enable it.
 
 ### What "enabled" means
 
