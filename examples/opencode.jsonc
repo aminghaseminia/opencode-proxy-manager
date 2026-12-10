@@ -1,0 +1,109 @@
+// Example OpenCode configuration for the proxy manager.
+//
+// This file is JSONC for readability. The installer script edits strict JSON
+// only, so either remove the comments before using it as your real config or
+// add the plugin entry by hand.
+//
+// Replace /absolute/path/to/opencode-proxy-manager with the checkout path
+// printed by:
+//   sh scripts/install-local.sh
+//
+// No value below is a real credential. Replace the placeholders.
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-proxy-manager",
+      "options": {
+        // Seed the proxy list on the plugin's first run. Later changes made in
+        // /proxy are stored by OpenCode and take precedence.
+        "proxies": [
+          {
+            "name": "corp-web",
+            // "Web proxy" means an HTTP/HTTPS proxy. HTTPS destinations are
+            // tunneled through it with CONNECT.
+            "url": "http://username:password@proxy.example.com:8080"
+          },
+          {
+            "name": "ssh-socks",
+            // socks5h sends the hostname to the SOCKS server (remote DNS).
+            // Use socks5:// when the local machine should resolve names.
+            "url": "socks5h://127.0.0.1:1080"
+          }
+        ],
+
+        // Select a proxy by its "name", not by host or array index.
+        "active": "corp-web",
+
+        // Start with routing enabled after the first load. Set false to keep
+        // the list but leave traffic direct.
+        "enabled": true,
+
+        // Extra hosts that must bypass the proxy. Loopback entries are always
+        // added automatically. Add LAN model servers here.
+        "noProxy": "localhost,127.0.0.1,::1,host.docker.internal,.internal.example.com",
+
+        // Host:port used by the "test connection" action.
+        "probe": "api.openai.com:443",
+
+        // Verbose plugin lifecycle logs. Credentials stay masked.
+        "debug": false
+      }
+    }
+  ],
+
+  // Providers are shown only to demonstrate that the proxy manager is
+  // provider-independent. It operates below this layer, so built-in and
+  // custom providers use the same selected proxy.
+  "providers": {
+    "local-ollama": {
+      "name": "Local Ollama",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "apiKey": "ollama"
+      },
+      "models": {
+        "llama": {
+          "modelID": "llama3.2",
+          "name": "Llama 3.2",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 8192
+          }
+        }
+      }
+    },
+    "company-gateway": {
+      "name": "Company gateway",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        // Replace with the gateway URL. If it is on the LAN, add its hostname
+        // to noProxy above.
+        "baseURL": "https://llm.internal.example.com/v1",
+        "apiKey": "{env:COMPANY_GATEWAY_API_KEY}"
+      },
+      "models": {
+        "reasoner": {
+          "modelID": "company/reasoner",
+          "name": "Company Reasoner",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          }
+        }
+      }
+    }
+  }
+}
