@@ -112,6 +112,15 @@ export default define({
       throw error
     }
 
+    if (options.debug) {
+      try {
+        const registered = await ctx.tool.list()
+        debug(`registered tools: ${registered.map((tool) => tool.id).join(", ")}`)
+      } catch (error) {
+        debug(`could not list registered tools: ${errorText(error)}`)
+      }
+    }
+
     debug("proxy manager plugin ready")
     return cleanup
   },
