@@ -121,5 +121,7 @@ export function deriveProxyName(input: string): string {
   const kind = proxyKindFromURL(url)
   const port = url.port ? Number(url.port) : defaultPort(kind)
   const host = url.hostname.replace(/^\[|\]$/g, "")
-  return `${host}:${port}`
+  // Keep IPv6 names unambiguous so a derived name can be pasted into tools
+  // that parse host:port targets.
+  return `${host.includes(":") ? `[${host}]` : host}:${port}`
 }
