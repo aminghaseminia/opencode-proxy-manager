@@ -42,7 +42,7 @@ function errorMessage(error: unknown): string {
 
 /** Local URL validation can echo the input; never let that include credentials. */
 function redactURLs(message: string): string {
-  return message.replace(/\/\/[^/@\s]+@/g, "//***@")
+  return message.replace(/[^\s/@]+@/g, "***@")
 }
 
 function createProxyActions(context: Context): ProxyActions {
