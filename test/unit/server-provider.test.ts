@@ -4,7 +4,7 @@ import type { ProviderEditor } from "@opencode/plugin/promise/provider"
 import { forceHttpTransport } from "../../src/server/provider.js"
 
 describe("forceHttpTransport", () => {
-  it("sets http transport only for providers with a settings object", () => {
+  it("gives every provider an HTTP transport setting", () => {
     type TestProvider = { id: string; settings?: Record<string, unknown> }
     const records: Array<{ provider: TestProvider }> = [
       { provider: { id: "with-settings", settings: { timeout: 1000 } } },
@@ -23,8 +23,8 @@ describe("forceHttpTransport", () => {
 
     forceHttpTransport(editor)
 
-    assert.deepEqual(updated, ["with-settings"])
+    assert.deepEqual(updated, ["with-settings", "without-settings"])
     assert.equal(records[0]!.provider.settings?.transport, "http")
-    assert.equal("settings" in records[1]!.provider, false)
+    assert.deepEqual(records[1]!.provider.settings, { transport: "http" })
   })
 })
