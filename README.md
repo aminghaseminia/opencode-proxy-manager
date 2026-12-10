@@ -214,6 +214,18 @@ established through the previous route.
   and reports the failure in `lastError` instead of pointing OpenCode at a dead
   port.
 
+### Every provider, including local servers
+
+The bridge sits below OpenCode's provider layer, so built-in catalog providers
+and custom providers use the same selected route. There is no per-provider proxy
+setting to duplicate or forget.
+
+Local servers should stay direct. `127.0.0.1`, `localhost` and `::1` are always
+in `NO_PROXY`, so the default Ollama, LM Studio and vLLM endpoints are bypassed
+automatically. For a LAN or Docker host, add its hostname (for example
+`host.docker.internal`) to `NO_PROXY`. See
+[Local model servers](docs/usage.md#local-model-servers) for the common cases.
+
 ## TUI usage
 
 The TUI part of the plugin adds one menu and one status command:
@@ -459,7 +471,10 @@ A complete commented example, including a custom provider, is in
 | SOCKS5 proxy has no effect | Plugin is disabled; Bun ignores `socks5://` in env | Select the entry in `/proxy`; do not set `socks5://` in `HTTPS_PROXY`. |
 | `ECONNREFUSED 127.0.0.1:<port>` | Stale bridge or old in-flight connection | Retry; disable/enable to restart the bridge. |
 | A removed proxy comes back after restart | It is still listed in the plugin's `proxies` options | Remove it from the options block as well as from the UI. |
+| Shell and service proxy settings disagree | The CLI, service and plugin are separate environment layers | While enabled, the plugin wins; restart after changing `opencode service set env`. |
 | Works in TUI but not in a shell command | CLI and service have different environments | Check `opencode service status` and the CLI's own proxy variables. |
+| Breaks after an OpenCode upgrade | CLI and server versions differ, or the plugin API changed | Compare versions, restart, then update the checkout and dependencies. |
+| A switch does not affect a response already streaming | The stream is still on the old route | New requests use the new route; wait for the stream or start a new one. |
 
 Detailed causes and safe inspection commands are in
 [docs/troubleshooting.md](docs/troubleshooting.md).
