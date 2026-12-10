@@ -22,10 +22,9 @@
     "test:integration": "npx -y bun@1.4.4 test test/integration",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
-    "@opencode/plugin": "2.2.0"
-  },
+  "dependencies": {},
   "devDependencies": {
+    "@opencode/plugin": "2.2.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
   },
