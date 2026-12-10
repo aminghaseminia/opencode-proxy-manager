@@ -204,8 +204,8 @@ let config = {}
 if (raw.trim()) {
   try {
     config = JSON.parse(raw)
-  } catch (error) {
-    fail(configPath + " is not valid JSON: " + error.message + "\n" +
+  } catch {
+    fail(configPath + " is not valid JSON (check for a trailing comma, a missing bracket or an unquoted key).\n" +
       "Fix the file or edit it by hand, then run the script again.")
   }
 }
