@@ -29,10 +29,10 @@ export default define({
   id: "proxy-manager",
 
   async setup(ctx: Context): Promise<Cleanup> {
-    const options = parsePluginOptions(ctx.options)
-    const logger = createLogger(options.debug)
+    const logger = createLogger(ctx.options.debug === true)
     const debug = (message: string) => logger.debug?.(message)
     const warn = (message: string) => logger.warn?.(message)
+    const options = parsePluginOptions(ctx.options, warn)
     const storage = ctx.storage as unknown as StorageLike
 
     // The manager is process-wide: every location gets a lease, and only the
