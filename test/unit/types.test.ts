@@ -35,6 +35,25 @@ describe("normalizeProxyInput", () => {
     expect(defaultPort("https")).toBe(443)
   })
 
+  test("never leaks credentials in validation errors", () => {
+    const inputs = [
+      "http://user:secret@proxy.example.com:99999",
+      "socks5://user:secret@proxy.example.com:not-a-port",
+      "user:secret@proxy.example.com:99999",
+    ]
+    for (const input of inputs) {
+      let message = ""
+      try {
+        normalizeProxyInput(input)
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error)
+      }
+      expect(message).toContain("***")
+      expect(message).not.toContain("secret")
+      expect(message).not.toContain("user:secret")
+    }
+  })
+
   test("rejects unsupported schemes, paths and empty values", () => {
     expect(() => normalizeProxyInput("")).toThrow(/empty/i)
     expect(() => normalizeProxyInput("ftp://proxy.example.com")).toThrow(/Unsupported/i)

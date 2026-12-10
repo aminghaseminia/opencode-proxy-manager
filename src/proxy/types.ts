@@ -69,6 +69,17 @@ export function isProxyKind(value: unknown): value is ProxyKind {
 }
 
 /**
+ * Best-effort credential masking for error messages, including input that is
+ * too malformed to parse as a URL.
+ */
+function maskProxyInput(input: string): string {
+  const trimmed = input.trim()
+  if (!trimmed) return input
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  return maskURL(candidate)
+}
+
+/**
  * Normalize user input into a proxy URL. A missing scheme defaults to http://
  * and `web://` is accepted as an alias for `http://`.
  */
@@ -82,7 +93,7 @@ export function normalizeProxyInput(input: string): URL {
   try {
     url = new URL(withScheme)
   } catch {
-    throw new Error(`Invalid proxy URL: ${input}`)
+    throw new Error(`Invalid proxy URL: ${maskProxyInput(input)}`)
   }
   const scheme = url.protocol.toLowerCase()
   if (!["http:", "https:", "socks5:", "socks5h:"].includes(scheme)) {
