@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "opencode-proxy-manager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Manage HTTP, HTTPS and SOCKS5 proxies for every OpenCode provider, with live switching.",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "npx -y bun@1.4.4 test",
+    "test:unit": "npx -y bun@1.4.4 test test/unit",
+    "test:integration": "npx -y bun@1.4.4 test test/integration",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
