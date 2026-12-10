@@ -146,8 +146,8 @@ async function useProxy(
 function proxyURLPrompt(context: Context, value?: string) {
   return context.ui.dialog.prompt({
     title: "Proxy URL",
-    description: "HTTP, HTTPS, SOCKS5 or SOCKS5H. Example: http://host:8080",
-    placeholder: "socks5://user:pass@host:1080",
+    description: "HTTP, HTTPS, SOCKS5 or SOCKS5H. Use socks5h:// when DNS should resolve at the proxy.",
+    placeholder: "socks5h://user:pass@host:1080",
     value,
   })
 }
