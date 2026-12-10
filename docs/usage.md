@@ -465,7 +465,8 @@ Guidance:
 - **List hosts without ports.** Common `NO_PROXY` implementations match
   hostnames, not `host:port` pairs. Add `llm.internal.example.com`, not
   `llm.internal.example.com:8000`.
-- **`*` is a blunt instrument.** Avoid it; it bypasses every destination.
+- **`*` is a blunt instrument.** Avoid it. When a runtime treats it as "all",
+  it bypasses every destination and hides mistakes.
 - **The list is global.** It applies to every proxy entry. Update it when you
   switch between networks with different local services.
 - **Matching happens before DNS.** A name in `NO_PROXY` is checked as written;

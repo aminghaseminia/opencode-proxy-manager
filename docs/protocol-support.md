@@ -212,5 +212,5 @@ OpenCode. The bridge cannot see or forward them separately.
   listener and speaks SOCKS5 only as a client to the upstream.
 - It does not load-balance or fail over between entries. Pick one active entry.
 - It does not survive its own crash. While enabled, it is a single point of
-  failure; the manager reports `lastError` and the UI can restart it by
-  re-enabling the proxy.
+  failure. Bridge startup failures appear in `lastError`; request-time tunnel
+  failures are logged. Re-enable the proxy to start a new bridge.
