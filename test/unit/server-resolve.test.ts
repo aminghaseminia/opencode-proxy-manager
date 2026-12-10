@@ -1,0 +1,57 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { resolveProxyRef, requireProxyRef } from "../../src/server/resolve.js"
+import type { ProxyEntry } from "../../src/proxy/types.js"
+
+const proxies: readonly ProxyEntry[] = [
+  {
+    id: "p1",
+    name: "Corporate",
+    url: "http://alice:s3cret@proxy.example.com:8080/",
+  },
+  {
+    id: "p2",
+    name: "SOCKS Backup",
+    url: "socks5://127.0.0.1:1080/",
+  },
+  {
+    id: "p3",
+    name: "https://proxy.example.com:8443/",
+    url: "https://proxy.example.com:8443/",
+  },
+]
+
+describe("resolveProxyRef", () => {
+  it("prefers an exact id", () => {
+    assert.equal(resolveProxyRef(proxies, "p2")?.id, "p2")
+  })
+
+  it("matches names case-insensitively and trims the input", () => {
+    assert.equal(resolveProxyRef(proxies, "  corporate ")?.id, "p1")
+    assert.equal(resolveProxyRef(proxies, "socks backup")?.id, "p2")
+  })
+
+  it("matches an exact URL with credentials", () => {
+    assert.equal(resolveProxyRef(proxies, "http://alice:s3cret@proxy.example.com:8080/")?.id, "p1")
+  })
+
+  it("matches an equivalent normalized URL", () => {
+    assert.equal(resolveProxyRef(proxies, "socks5://127.0.0.1:1080")?.id, "p2")
+    assert.equal(resolveProxyRef(proxies, "https://proxy.example.com:8443")?.id, "p3")
+  })
+
+  it("does not resolve partial names or host:port substrings", () => {
+    assert.equal(resolveProxyRef(proxies, "Corp"), undefined)
+    assert.equal(resolveProxyRef(proxies, "proxy.example.com:8080"), undefined)
+  })
+
+  it("returns undefined for empty or invalid references", () => {
+    assert.equal(resolveProxyRef(proxies, "   "), undefined)
+    assert.equal(resolveProxyRef(proxies, "ftp://proxy.example.com"), undefined)
+  })
+
+  it("requireProxyRef throws a concise error", () => {
+    assert.throws(() => requireProxyRef(proxies, "missing"), /Proxy not found: missing/)
+    assert.throws(() => requireProxyRef(proxies, ""), /Proxy not found: \(empty reference\)/)
+  })
+})
