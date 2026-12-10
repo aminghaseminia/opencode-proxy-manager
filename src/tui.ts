@@ -50,7 +50,8 @@ function redactURLs(message: string): string {
   return message.replace(/[^\s/@]+@/g, "***@")
 }
 
-function createProxyActions(context: Context): ProxyActions {
+/** Exported for the unit tests; the TUI uses it through the commands below. */
+export function createProxyActions(context: Context): ProxyActions {
   // The contract methods use raw JSON schemas, so their output type is
   // `unknown`; each wrapper casts to the matching exported result type.
   const rpc = context.client.rpc(ProxyRpc)
