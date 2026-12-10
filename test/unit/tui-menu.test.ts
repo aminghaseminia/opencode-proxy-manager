@@ -72,6 +72,12 @@ describe("buildProxyMenu", () => {
     expect(buildProxyMenu(makeStatus({ enabled: false })).title).toBe("Proxy manager · disabled")
   })
 
+  test("title surfaces a startup or bridge error", () => {
+    expect(buildProxyMenu(makeStatus({ enabled: false, lastError: "bridge failed" })).title).toBe(
+      "Proxy manager · disabled · error",
+    )
+  })
+
   test("zero proxies: only add and no-proxy actions", () => {
     const menu = buildProxyMenu(makeStatus())
     expect(menu.options.map((option) => option.value.type)).toEqual(["add", "no-proxy"])
@@ -131,6 +137,12 @@ describe("proxyStatusLine", () => {
 
   test("enabled without an active proxy says so explicitly", () => {
     expect(proxyStatusLine(makeStatus({ enabled: true }))).toBe("Proxy enabled · no active proxy")
+  })
+
+  test("appends the last error when one is present", () => {
+    expect(proxyStatusLine(makeStatus({ enabled: false, lastError: "bridge failed" }))).toBe(
+      "Proxy disabled · no active proxy · error: bridge failed",
+    )
   })
 
   test("disabled state", () => {

@@ -88,7 +88,7 @@ export function buildProxyMenu(status: ProxyStatus): ProxyMenu {
   )?.value
 
   return {
-    title: status.enabled ? "Proxy manager · enabled" : "Proxy manager · disabled",
+    title: `Proxy manager · ${status.enabled ? "enabled" : "disabled"}${status.lastError ? " · error" : ""}`,
     options,
     current,
   }
@@ -97,8 +97,9 @@ export function buildProxyMenu(status: ProxyStatus): ProxyMenu {
 /** One-line summary for the `proxy.status` command. */
 export function proxyStatusLine(status: ProxyStatus): string {
   const state = status.enabled ? "enabled" : "disabled"
-  if (!status.active) return `Proxy ${state} · no active proxy`
-  return `Proxy ${state} · ${status.active.name} (${proxyKindLabel(status.active.kind)}) · ${status.active.host}:${status.active.port}`
+  const error = status.lastError ? ` · error: ${status.lastError}` : ""
+  if (!status.active) return `Proxy ${state} · no active proxy${error}`
+  return `Proxy ${state} · ${status.active.name} (${proxyKindLabel(status.active.kind)}) · ${status.active.host}:${status.active.port}${error}`
 }
 
 /** Alert body for the active-proxy connectivity test. */
