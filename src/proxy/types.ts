@@ -7,6 +7,17 @@
 
 export type ProxyKind = "http" | "https" | "socks5" | "socks5h"
 
+/**
+ * Minimal logger contract used by the core. It is intentionally compatible
+ * with the OpenCode plugin logger and with `console`.
+ */
+export interface ProxyLogger {
+  debug?(message: string, data?: Readonly<Record<string, unknown>>): void
+  info?(message: string, data?: Readonly<Record<string, unknown>>): void
+  warn?(message: string, data?: Readonly<Record<string, unknown>>): void
+  error?(message: string, data?: Readonly<Record<string, unknown>>): void
+}
+
 export interface ProxyEntry {
   readonly id: string
   readonly name: string
@@ -58,6 +69,17 @@ export function isProxyKind(value: unknown): value is ProxyKind {
 }
 
 /**
+ * Best-effort credential masking for error messages, including input that is
+ * too malformed to parse as a URL.
+ */
+function maskProxyInput(input: string): string {
+  const trimmed = input.trim()
+  if (!trimmed) return input
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  return maskURL(candidate)
+}
+
+/**
  * Normalize user input into a proxy URL. A missing scheme defaults to http://
  * and `web://` is accepted as an alias for `http://`.
  */
@@ -71,14 +93,14 @@ export function normalizeProxyInput(input: string): URL {
   try {
     url = new URL(withScheme)
   } catch {
-    throw new Error(`Invalid proxy URL: ${input}`)
+    throw new Error(`Invalid proxy URL: ${maskProxyInput(input)}`)
   }
   const scheme = url.protocol.toLowerCase()
   if (!["http:", "https:", "socks5:", "socks5h:"].includes(scheme)) {
     throw new Error(`Unsupported proxy scheme "${url.protocol}". Use http, https, socks5 or socks5h.`)
   }
   if (!url.hostname) throw new Error("Proxy URL has no host")
-  if (url.pathname !== "/" || url.search || url.hash) {
+  if ((url.pathname !== "" && url.pathname !== "/") || url.search || url.hash) {
     throw new Error("Proxy URL must not contain a path, query or fragment")
   }
   if (url.port && (Number(url.port) < 1 || Number(url.port) > 65535)) {
@@ -128,12 +150,25 @@ export function maskURL(input: string): string {
   return url.toString().replace(/\/$/, "")
 }
 
+/** Stable, case-insensitive key for duplicate detection. */
+export function proxyURLKey(input: string | URL): string {
+  return (typeof input === "string" ? normalizeProxyInput(input) : input).toString().toLowerCase()
+}
+
+function decodeCredential(value: string, label: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    throw new Error(`Invalid proxy ${label} encoding`)
+  }
+}
+
 export function parseProxy(entry: ProxyEntry): ParsedProxy {
   const url = normalizeProxyInput(entry.url)
   const kind = proxyKindFromURL(url)
   const port = url.port ? Number(url.port) : defaultPort(kind)
-  const username = url.username ? decodeURIComponent(url.username) : null
-  const password = url.password ? decodeURIComponent(url.password) : null
+  const username = url.username ? decodeCredential(url.username, "username") : null
+  const password = url.password ? decodeCredential(url.password, "password") : null
   const authorization =
     username === null ? null : `Basic ${Buffer.from(`${username}:${password ?? ""}`).toString("base64")}`
   const display = new URL(url.toString())
@@ -189,13 +224,18 @@ export function normalizeState(value: unknown): ProxyState {
       if (seenIDs.has(entry.id)) continue
       try {
         const normalized = normalizeProxyInput(entry.url)
-        const key = normalized.toString().toLowerCase()
+        const key = proxyURLKey(normalized)
         if (seenURLs.has(key)) continue
         seenURLs.add(key)
         seenIDs.add(entry.id)
+        const kind = proxyKindFromURL(normalized)
+        const port = normalized.port ? Number(normalized.port) : defaultPort(kind)
         proxies.push({
           id: entry.id,
-          name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : normalized.hostname,
+          name:
+            typeof entry.name === "string" && entry.name.trim()
+              ? entry.name.trim()
+              : `${normalized.hostname}:${port}`,
           url: normalized.toString(),
         })
       } catch {
@@ -225,7 +265,8 @@ export function splitHostPort(value: string): { host: string; port: number } {
     if (end < 0) throw new Error(`Invalid target: ${value}`)
     const host = trimmed.slice(1, end)
     const rest = trimmed.slice(end + 1)
-    const port = rest.startsWith(":") ? Number(rest.slice(1)) : 443
+    if (rest !== "" && !rest.startsWith(":")) throw new Error(`Invalid target: ${value}`)
+    const port = rest === "" ? 443 : Number(rest.slice(1))
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid target: ${value}`)
     return { host, port }
   }
