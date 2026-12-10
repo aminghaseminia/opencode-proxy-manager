@@ -176,6 +176,7 @@ describe("parsePluginOptions", () => {
     assert.equal(options.noProxy, "example.internal")
     assert.equal(options.probe, "api.openai.com:443")
     assert.equal(options.debug, true)
+    assert.equal(options.forceHttpTransport, true)
     assert.equal(warnings.length, 2)
     assert.ok(warnings.every((warning) => !warning.includes("s3cret")))
   })
@@ -187,5 +188,10 @@ describe("parsePluginOptions", () => {
     })
     assert.equal(options.proxies?.[0]?.url, "socks5://127.0.0.1:1080/")
     assert.equal(options.active, "socks5://127.0.0.1:1080/")
+  })
+
+  it("allows opting out of the HTTP transport override", () => {
+    assert.equal(parsePluginOptions({}).forceHttpTransport, true)
+    assert.equal(parsePluginOptions({ forceHttpTransport: false }).forceHttpTransport, false)
   })
 })

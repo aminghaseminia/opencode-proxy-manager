@@ -3,6 +3,8 @@ import { normalizeProxyURL } from "./url.js"
 
 export interface ProxyPluginOptions extends CoreManagerOptions {
   debug: boolean
+  /** Force providers to HTTP while loaded because Bun WebSockets bypass proxies. */
+  forceHttpTransport: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -56,5 +58,6 @@ export function parsePluginOptions(
     ...(noProxy === undefined ? {} : { noProxy }),
     ...(probe === undefined ? {} : { probe }),
     debug: options.debug === true,
+    forceHttpTransport: options.forceHttpTransport !== false,
   }
 }

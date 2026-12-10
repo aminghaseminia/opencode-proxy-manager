@@ -4,6 +4,7 @@ import { createCoreManager, createOfflineFromStorage } from "./server/core.js"
 import { createLogger } from "./server/log.js"
 import type { ProxyManagerService } from "./server/manager-contract.js"
 import { parsePluginOptions } from "./server/options.js"
+import { forceHttpTransport } from "./server/provider.js"
 import { createRpcHandlers } from "./server/rpc.js"
 import { acquireSharedManager, type ManagerLease } from "./server/shared.js"
 import { registerProxyTools } from "./server/tools.js"
@@ -25,6 +26,16 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+// OpenCode's Node build initializes env-proxy at process start, so changing
+// process.env from a plugin cannot reconfigure it. Stay read-only there instead
+// of creating a bridge that cannot affect model traffic.
+const NODE_UNSUPPORTED =
+  "Live proxy switching requires the Bun-based OpenCode server (Node builds are not supported)."
+
+function isBunRuntime(): boolean {
+  return typeof (globalThis as { Bun?: unknown }).Bun !== "undefined"
+}
+
 export default define({
   id: "proxy-manager",
 
@@ -41,48 +52,62 @@ export default define({
     let offline: ProxyManagerService | undefined
     let manager: ProxyManagerService
 
-    try {
-      lease = await acquireSharedManager({
-        storage,
-        create: async (sharedStorage) => {
-          const created = await createCoreManager({
-            storage: sharedStorage,
-            options,
-            logger,
-          })
-          return created.manager
-        },
-        healthy: async (candidate) => {
-          try {
-            const status = await candidate.status()
-            if (status.enabled && status.activeID !== null && status.bridgePort === null) {
-              warn("existing proxy manager is enabled but has no bridge; recreating it")
+    if (!isBunRuntime()) {
+      debug(NODE_UNSUPPORTED)
+      offline = await createOfflineFromStorage(storage, NODE_UNSUPPORTED, options.debug)
+      manager = offline
+    } else {
+      try {
+        lease = await acquireSharedManager({
+          storage,
+          create: async (sharedStorage) => {
+            const created = await createCoreManager({
+              storage: sharedStorage,
+              options,
+              logger,
+            })
+            return created.manager
+          },
+          healthy: async (candidate) => {
+            try {
+              const status = await candidate.status()
+              if (status.enabled && status.activeID !== null && status.bridgePort === null) {
+                warn("existing proxy manager is enabled but has no bridge; recreating it")
+                return false
+              }
+              return true
+            } catch (error) {
+              warn(`existing proxy manager failed its health check: ${errorText(error)}`)
               return false
             }
-            return true
-          } catch (error) {
-            warn(`existing proxy manager failed its health check: ${errorText(error)}`)
-            return false
-          }
-        },
-        debug,
-        warn,
-      })
-      manager = lease.state.manager
-    } catch (error) {
-      const reason = errorText(error)
-      warn(`proxy manager failed to start; running in read-only mode: ${reason}`)
-      offline = await createOfflineFromStorage(storage, reason, options.debug)
-      manager = offline
+          },
+          debug,
+          warn,
+        })
+        manager = lease.state.manager
+      } catch (error) {
+        const reason = errorText(error)
+        warn(`proxy manager failed to start; running in read-only mode: ${reason}`)
+        offline = await createOfflineFromStorage(storage, reason, options.debug)
+        manager = offline
+      }
     }
 
     let rpc: Disposable | undefined
     let tools: Disposable | undefined
+    let providers: Disposable | undefined
     let cleaned = false
 
     const cleanup = async (): Promise<void> => {
       if (cleaned) return
       cleaned = true
+      if (providers) {
+        try {
+          await providers.dispose()
+        } catch (error) {
+          warn(`failed to dispose proxy provider transform: ${errorText(error)}`)
+        }
+      }
       if (tools) {
         try {
           await tools.dispose()
@@ -107,6 +132,10 @@ export default define({
     try {
       rpc = await ctx.rpc.register(ProxyRpc, createRpcHandlers(manager))
       tools = await ctx.tool.transform((editor) => registerProxyTools(editor, manager))
+      if (options.forceHttpTransport) {
+        // Bun's native WebSocket client ignores proxy env vars; HTTP keeps every provider on the proxy.
+        providers = await ctx.provider.transform((editor) => forceHttpTransport(editor))
+      }
     } catch (error) {
       await cleanup()
       throw error
