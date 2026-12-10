@@ -117,6 +117,31 @@ describe("Bridge auth and lifecycle", () => {
     }
   })
 
+  test("forwards CONNECT head bytes that arrive with the request headers", async () => {
+    const upstream = await startHttpProxy()
+    const echo = await startEchoServer()
+    const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
+    try {
+      const socket = await connectSocket("127.0.0.1", bridge.port)
+      const target = `127.0.0.1:${echo.port}`
+      const auth = `Proxy-Authorization: ${basicAuthHeader(bridge.user, bridge.password)}\r\n`
+      // The payload is pipelined in the same packet as the CONNECT headers.
+      socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\nhello`)
+      const head = await readHttpHead(socket)
+      expect(head.status).toBe(200)
+      let received = head.rest
+      if (received.length < 5) {
+        received = Buffer.concat([received, await readBytes(socket, 5 - received.length)])
+      }
+      expect(received.subarray(0, 5).toString()).toBe("hello")
+      socket.destroy()
+    } finally {
+      await bridge.close()
+      await upstream.close()
+      await echo.close()
+    }
+  })
+
   test("uses different credentials and ports per instance", async () => {
     const upstream = await startHttpProxy()
     const first = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
