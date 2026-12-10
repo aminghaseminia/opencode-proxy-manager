@@ -75,6 +75,21 @@ export function scrubCredentials(text: string): string {
   return text.replace(/\/\/[^/\s@]+@/g, "//***@")
 }
 
+const MAX_ERROR_CAUSE_LENGTH = 300
+
+/**
+ * A short, credential-free description of why an upstream proxy request
+ * failed. Surfaced to the client in the 502 body so that a dead or
+ * unreachable proxy is distinguishable from a provider outage.
+ */
+function errorCause(error: unknown): string {
+  const text = scrubCredentials(errorText(error)).replace(/\s+/g, " ").trim()
+  if (!text) return "unknown error"
+  return text.length > MAX_ERROR_CAUSE_LENGTH
+    ? `${text.slice(0, MAX_ERROR_CAUSE_LENGTH)}…`
+    : text
+}
+
 function formatAuthority(host: string, port: number): string {
   return net.isIP(host) === 6 || host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`
 }
@@ -865,7 +880,7 @@ export class Bridge {
       this.logFailure("bridge request failed", error)
       if (!response.headersSent) {
         response.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" })
-        response.end("Bad Gateway")
+        response.end(`Bad Gateway: the upstream proxy is unavailable (${errorCause(error)})`)
       } else if (!response.writableEnded) {
         response.destroy()
       }
@@ -991,7 +1006,7 @@ export class Bridge {
       this.logFailure("upstream request failed", error)
       if (!responseStarted && !response.headersSent) {
         response.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" })
-        response.end("Bad Gateway")
+        response.end(`Bad Gateway: the upstream proxy is unavailable (${errorCause(error)})`)
       } else if (!response.writableEnded) {
         response.destroy()
       }
@@ -1090,7 +1105,7 @@ export class Bridge {
     } catch (error) {
       upstream?.destroy()
       this.logFailure("bridge upgrade failed", error)
-      this.rejectSocket(client, 502, "Upstream proxy connection failed")
+      this.rejectSocket(client, 502, `Upstream proxy unavailable (${errorCause(error)})`)
     }
   }
 
@@ -1146,7 +1161,7 @@ export class Bridge {
       this.pipeTunnel(client, tunnel.socket)
     } catch (error) {
       this.logFailure("bridge CONNECT failed", error)
-      this.rejectSocket(client, 502, "Upstream proxy connection failed")
+      this.rejectSocket(client, 502, `Upstream proxy unavailable (${errorCause(error)})`)
     }
   }
 

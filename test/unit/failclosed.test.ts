@@ -20,6 +20,7 @@ import {
   basicAuthHeader,
   connectSocket,
   readHttpHead,
+  readUntilClose,
   startEchoServer,
   startHttpOrigin,
   startHttpProxy,
@@ -115,7 +116,10 @@ describe("fail-closed: upstream down must error, never bypass", () => {
     try {
       const tunnel = await openTunnel(bridge, `${canary.host}:${canary.port}`)
       expect(tunnel.status).toBe(502)
-      expect(tunnel.rest.toString()).toContain("Upstream proxy connection failed")
+      expect(tunnel.rest.toString()).toContain("Upstream proxy unavailable")
+      expect(
+        /ECONNREFUSED|connect/i.test(tunnel.rest.toString()),
+      ).toBe(true)
       // The bridge must have refused the CONNECT instead of opening a tunnel:
       // the canary never saw a connection and no tunneled bytes flow.
       expect(canary.connections).toBe(0)
@@ -141,6 +145,13 @@ describe("fail-closed: upstream down must error, never bypass", () => {
       const head = await readHttpHead(socket, 5_000)
       expect(head.status).toBe(502)
       expect(head.head).toContain("Bad Gateway")
+      // The body may arrive chunked or after the head; read until the socket closes.
+      const body = Buffer.concat([
+        head.rest,
+        await readUntilClose(socket, 5_000).catch(() => Buffer.alloc(0)),
+      ]).toString()
+      expect(body).toContain("upstream proxy is unavailable")
+      expect(/ECONNREFUSED|connect/i.test(body)).toBe(true)
       expect(canary.requests).toHaveLength(0)
       socket.destroy()
     } finally {
