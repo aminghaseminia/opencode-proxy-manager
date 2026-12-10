@@ -82,6 +82,10 @@ function parsedProxyURL(url: string) {
   return parseProxy({ id: "test", name: "test", url })
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 describe("Bridge auth and lifecycle", () => {
   test("requires Basic auth for CONNECT and plain requests", async () => {
     const upstream = await startHttpProxy()
@@ -141,7 +145,7 @@ describe("Bridge auth and lifecycle", () => {
     }
   })
 
-  test("close destroys an active tunnel", async () => {
+  test("non-graceful close aborts an active tunnel", async () => {
     const echo = await startEchoServer()
     const upstream = await startHttpProxy()
     const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
@@ -149,7 +153,7 @@ describe("Bridge auth and lifecycle", () => {
       const tunnel = await openTunnel(bridge, `${echo.host}:${echo.port}`)
       expect(tunnel.status).toBe(200)
       const closed = waitForClose(tunnel.socket)
-      await bridge.close()
+      await bridge.close({ graceful: false })
       await closed
       expect(tunnel.socket.destroyed).toBe(true)
     } finally {
@@ -157,6 +161,58 @@ describe("Bridge auth and lifecycle", () => {
       await echo.close()
     }
   })
+
+  test("graceful close keeps a tunnel alive and refuses new connections", async () => {
+    const echo = await startEchoServer()
+    const upstream = await startHttpProxy()
+    const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
+    const port = bridge.port
+    try {
+      const tunnel = await openTunnel(bridge, `${echo.host}:${echo.port}`)
+      expect(tunnel.status).toBe(200)
+      tunnel.socket.write("before-close")
+      expect((await readBytes(tunnel.socket, 12)).toString()).toBe("before-close")
+
+      let resolved = false
+      const closing = bridge.close({ graceful: true, graceMs: 5_000 }).then(() => {
+        resolved = true
+      })
+      await delay(25)
+      await expect(connectSocket("127.0.0.1", port, 500)).rejects.toThrow()
+      expect(resolved).toBe(false)
+
+      // The stream that was already established must keep working.
+      tunnel.socket.write("after-close")
+      expect((await readBytes(tunnel.socket, 11)).toString()).toBe("after-close")
+      expect(resolved).toBe(false)
+
+      const closed = waitForClose(tunnel.socket)
+      tunnel.socket.destroy()
+      await closed
+      await closing
+      expect(resolved).toBe(true)
+    } finally {
+      await upstream.close()
+      await echo.close()
+    }
+  }, 10_000)
+
+  test("graceful close resolves after the grace timer and destroys leftovers", async () => {
+    const echo = await startEchoServer()
+    const upstream = await startHttpProxy()
+    const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
+    try {
+      const tunnel = await openTunnel(bridge, `${echo.host}:${echo.port}`)
+      expect(tunnel.status).toBe(200)
+      const closed = waitForClose(tunnel.socket)
+      await bridge.close({ graceful: true, graceMs: 100 })
+      await closed
+      expect(tunnel.socket.destroyed).toBe(true)
+    } finally {
+      await upstream.close()
+      await echo.close()
+    }
+  }, 10_000)
 })
 
 describe("CONNECT tunnels", () => {
@@ -336,6 +392,83 @@ describe("plain HTTP forwarding", () => {
     } finally {
       await bridge.close()
       await socks.close()
+      await origin.close()
+    }
+  })
+
+  test("never forwards the bridge's Proxy-Authorization to the target", async () => {
+    const origin = await startHttpOrigin()
+    const upstream = await startHttpProxy()
+    const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
+    const absolute = `http://${origin.host}:${origin.port}/hello`
+    try {
+      const response = await requestViaBridge(bridge, absolute, {
+        host: `${origin.host}:${origin.port}`,
+      })
+      expect(response.status).toBe(200)
+      expect(origin.requests[0]?.headers["proxy-authorization"]).toBeUndefined()
+      expect(upstream.requests[0]?.headers["proxy-authorization"]).toBeUndefined()
+    } finally {
+      await bridge.close()
+      await upstream.close()
+      await origin.close()
+    }
+  })
+
+  test("rejects an unauthenticated Upgrade request", async () => {
+    const origin = await startHttpOrigin()
+    const upstream = await startHttpProxy()
+    const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
+    const socket = await connectSocket("127.0.0.1", bridge.port)
+    try {
+      const target = `http://${origin.host}:${origin.port}/socket`
+      socket.write(
+        `GET ${target} HTTP/1.1\r\n` +
+          `Host: ${origin.host}:${origin.port}\r\n` +
+          "Connection: Upgrade\r\n" +
+          "Upgrade: websocket\r\n\r\n",
+      )
+      const head = await readHttpHead(socket)
+      expect(head.status).toBe(407)
+      expect(head.head).toContain("Proxy-Authenticate")
+      expect(upstream.requests).toHaveLength(0)
+      expect(origin.requests).toHaveLength(0)
+    } finally {
+      socket.destroy()
+      await bridge.close()
+      await upstream.close()
+      await origin.close()
+    }
+  })
+
+  test("forwards an authenticated Upgrade without leaking proxy credentials", async () => {
+    const origin = await startHttpOrigin()
+    const upstream = await startHttpProxy()
+    const bridge = await Bridge.start(parsedProxyURL(`http://127.0.0.1:${upstream.port}`))
+    const socket = await connectSocket("127.0.0.1", bridge.port)
+    try {
+      const target = `http://${origin.host}:${origin.port}/socket`
+      socket.write(
+        `GET ${target} HTTP/1.1\r\n` +
+          `Host: ${origin.host}:${origin.port}\r\n` +
+          "Connection: Upgrade\r\n" +
+          "Upgrade: websocket\r\n" +
+          "X-Test: upgrade\r\n" +
+          `Proxy-Authorization: ${basicAuthHeader(bridge.user, bridge.password)}\r\n\r\n`,
+      )
+      const head = await readHttpHead(socket)
+      expect(head.status).toBe(101)
+      expect(origin.requests[0]?.url).toBe("/socket")
+      expect(origin.requests[0]?.headers.upgrade).toBe("websocket")
+      expect(origin.requests[0]?.headers["proxy-authorization"]).toBeUndefined()
+      expect(upstream.requests[0]?.headers["proxy-authorization"]).toBeUndefined()
+
+      socket.write("ping")
+      expect((await readBytes(socket, 4)).toString()).toBe("ping")
+    } finally {
+      socket.destroy()
+      await bridge.close()
+      await upstream.close()
       await origin.close()
     }
   })

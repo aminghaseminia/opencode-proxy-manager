@@ -141,6 +141,59 @@ export async function startHttpProxy(options: HttpProxyOptions = {}): Promise<Ht
     upstream.on("close", () => socket.destroy())
   })
 
+  server.on("upgrade", (request, socket, head) => {
+    if (!checkAuth(request.headers, options.auth)) {
+      authFailures += 1
+      socket.end(
+        "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+          'Proxy-Authenticate: Basic realm="fixture-proxy"\r\n' +
+          "Content-Length: 0\r\n" +
+          "Connection: close\r\n\r\n",
+      )
+      return
+    }
+    const rawURL = request.url ?? ""
+    requests.push({
+      method: request.method ?? "GET",
+      url: rawURL,
+      headers: { ...request.headers },
+    })
+    if (!/^http:\/\//i.test(rawURL)) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+      return
+    }
+    const target = new URL(rawURL)
+    const lines = [
+      `${request.method ?? "GET"} ${target.pathname || "/"}${target.search} HTTP/1.1`,
+      `Host: ${target.host}`,
+    ]
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (value === undefined) continue
+      const lower = name.toLowerCase()
+      if (lower === "host" || lower === "proxy-authorization" || lower === "proxy-connection") {
+        continue
+      }
+      lines.push(`${name}: ${Array.isArray(value) ? value.join(", ") : value}`)
+    }
+    const upstream = net.connect(
+      target.port ? Number(target.port) : 80,
+      target.hostname.replace(/^\[|\]$/g, ""),
+      () => {
+        upstream.write(`${lines.join("\r\n")}\r\n\r\n`)
+        if (head.length > 0) upstream.write(head)
+        socket.pipe(upstream)
+        upstream.pipe(socket)
+      },
+    )
+    upstream.on("error", () => {
+      if (socket.destroyed) return
+      socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    })
+    socket.on("error", () => upstream.destroy())
+    socket.on("close", () => upstream.destroy())
+    upstream.on("close", () => socket.destroy())
+  })
+
   server.on("connection", (socket) => {
     sockets.add(socket)
     socket.on("close", () => sockets.delete(socket))

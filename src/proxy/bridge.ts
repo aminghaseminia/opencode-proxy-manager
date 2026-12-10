@@ -24,11 +24,37 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ])
 
+/**
+ * Hop-by-hop headers that must never reach the upgrade target. `Connection`
+ * and `Upgrade` are handled separately because they carry the upgrade itself.
+ */
+const UPGRADE_HOP_BY_HOP_HEADERS = new Set([
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+])
+
 export interface BridgeOptions {
   logger?: ProxyLogger
   connectTimeoutMs?: number
   handshakeTimeoutMs?: number
 }
+
+export interface BridgeCloseOptions {
+  /**
+   * Stop accepting connections but leave established tunnels and requests
+   * alone until they finish (or `graceMs` elapses).
+   */
+  graceful?: boolean
+  /** Grace period for a graceful close. Defaults to 30 seconds. */
+  graceMs?: number
+}
+
+export const DEFAULT_GRACE_MS = 30_000
 
 interface Tunnel {
   readonly socket: net.Socket
@@ -550,6 +576,50 @@ class FixedSocketAgent extends http.Agent {
   }
 }
 
+function headerText(value: string | string[]): string {
+  return Array.isArray(value) ? value.join(", ") : value
+}
+
+/**
+ * Serialize a raw Upgrade request for the upstream. The bridge's own
+ * Proxy-Authorization is deliberately never copied; only credentials from the
+ * configured upstream proxy URL are added.
+ */
+function buildUpgradeRequest(
+  request: http.IncomingMessage,
+  target: URL,
+  path: string,
+  proxyAuthorization: string | null,
+): string {
+  const connectionHeader = request.headers.connection
+  const connectionTokens = new Set(
+    headerText(connectionHeader ?? "")
+      .split(",")
+      .map((token) => token.trim().toLowerCase())
+      .filter(Boolean),
+  )
+  const upgradeHeader = request.headers.upgrade
+  const lines = [`${request.method ?? "GET"} ${path} HTTP/1.1`, `Host: ${target.host}`]
+
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (value === undefined) continue
+    const lower = name.toLowerCase()
+    if (lower === "host" || lower === "connection" || lower === "upgrade") continue
+    if (UPGRADE_HOP_BY_HOP_HEADERS.has(lower)) continue
+    if (connectionTokens.has(lower)) continue
+    lines.push(`${name}: ${headerText(value)}`)
+  }
+
+  if (upgradeHeader !== undefined) {
+    lines.push("Connection: Upgrade")
+    lines.push(`Upgrade: ${headerText(upgradeHeader)}`)
+  } else if (connectionHeader !== undefined) {
+    lines.push(`Connection: ${headerText(connectionHeader)}`)
+  }
+  if (proxyAuthorization) lines.push(`Proxy-Authorization: ${proxyAuthorization}`)
+  return `${lines.join("\r\n")}\r\n\r\n`
+}
+
 /**
  * Loopback HTTP forward proxy that converts HTTP(S) proxy traffic produced by
  * OpenCode into the user's selected upstream proxy.
@@ -567,6 +637,9 @@ export class Bridge {
   private boundPort = 0
   private closed = false
   private closePromise: Promise<void> | null = null
+  private closeResolve: (() => void) | null = null
+  private graceTimer: ReturnType<typeof setTimeout> | null = null
+  private closingGracefully = false
 
   private constructor(proxy: ParsedProxy, password: string, options: BridgeOptions) {
     this.proxy = proxy
@@ -579,6 +652,9 @@ export class Bridge {
     })
     this.server.on("connect", (request, socket, head) => {
       this.handleConnect(request, socket as net.Socket, head)
+    })
+    this.server.on("upgrade", (request, socket, head) => {
+      this.handleUpgrade(request, socket as net.Socket, head)
     })
     this.server.on("connection", (socket) => {
       this.track(socket)
@@ -615,19 +691,76 @@ export class Bridge {
     return `http://${BRIDGE_USER}:${this.password}@127.0.0.1:${this.boundPort}`
   }
 
-  async close(): Promise<void> {
-    if (this.closePromise) return this.closePromise
+  /**
+   * Close the listener. The default is immediate and is used for disposal or
+   * for a bridge that never became active. A graceful close refuses new
+   * connections but lets existing requests and tunnels finish.
+   *
+   * A later non-graceful call escalates an in-progress graceful close, which
+   * lets `dispose()` guarantee cleanup without waiting for the grace timer.
+   */
+  close(options: BridgeCloseOptions = {}): Promise<void> {
+    const graceful = options.graceful === true
+    if (this.closePromise) {
+      if (!graceful) this.escalateClose()
+      return this.closePromise
+    }
+
     this.closed = true
+    this.closingGracefully = graceful
     this.closePromise = new Promise<void>((resolve) => {
-      try {
-        this.server.close(() => resolve())
-      } catch {
-        resolve()
-      }
-      for (const socket of this.sockets) socket.destroy()
-      this.sockets.clear()
+      this.closeResolve = resolve
     })
+
+    try {
+      this.server.close(() => this.finishClose())
+    } catch {
+      this.finishClose()
+    }
+
+    if (graceful) {
+      const graceMs = Math.max(0, options.graceMs ?? DEFAULT_GRACE_MS)
+      if (this.sockets.size === 0) {
+        this.finishClose()
+      } else {
+        this.graceTimer = setTimeout(() => {
+          this.graceTimer = null
+          this.destroySockets()
+          this.finishClose()
+        }, graceMs)
+        this.graceTimer.unref?.()
+      }
+    } else {
+      this.destroySockets()
+    }
     return this.closePromise
+  }
+
+  private escalateClose(): void {
+    if (!this.closingGracefully) return
+    this.closingGracefully = false
+    if (this.graceTimer) {
+      clearTimeout(this.graceTimer)
+      this.graceTimer = null
+    }
+    this.destroySockets()
+  }
+
+  private destroySockets(): void {
+    for (const socket of this.sockets) socket.destroy()
+    this.sockets.clear()
+  }
+
+  private finishClose(): void {
+    this.closingGracefully = false
+    if (this.graceTimer) {
+      clearTimeout(this.graceTimer)
+      this.graceTimer = null
+    }
+    this.sockets.clear()
+    const resolve = this.closeResolve
+    this.closeResolve = null
+    resolve?.()
   }
 
   private listen(): Promise<void> {
@@ -737,13 +870,9 @@ export class Bridge {
     })
   }
 
-  private async forwardRequest(
-    request: http.IncomingMessage,
-    response: http.ServerResponse,
-  ): Promise<void> {
+  private requestTargetURL(request: http.IncomingMessage): URL {
     const rawURL = request.url ?? ""
     if (!rawURL) throw new Error("Request has no URL")
-
     let target: URL
     if (/^https?:\/\//i.test(rawURL)) {
       target = new URL(rawURL)
@@ -752,11 +881,19 @@ export class Bridge {
       if (!host) throw new Error("Request has no Host header")
       target = new URL(`http://${host}${rawURL.startsWith("/") ? rawURL : `/${rawURL}`}`)
     }
+    target.username = ""
+    target.password = ""
+    return target
+  }
+
+  private async forwardRequest(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ): Promise<void> {
+    const target = this.requestTargetURL(request)
     if (target.protocol !== "http:") {
       throw new Error("Plain HTTP forwarding only supports http:// absolute URLs; use CONNECT for HTTPS")
     }
-    target.username = ""
-    target.password = ""
 
     const targetHost = target.hostname.replace(/^\[|\]$/g, "")
     const targetPort = target.port ? Number(target.port) : 80
@@ -865,6 +1002,93 @@ export class Bridge {
     })
 
     request.pipe(upstreamRequest)
+  }
+
+  private handleUpgrade(
+    request: http.IncomingMessage,
+    client: net.Socket,
+    head: Buffer,
+  ): void {
+    this.track(client)
+    client.pause()
+    if (this.closed) {
+      client.destroy()
+      return
+    }
+    if (!this.authorized(request)) {
+      this.rejectSocket(client, 407)
+      return
+    }
+    void this.forwardUpgrade(request, client, head)
+  }
+
+  private async forwardUpgrade(
+    request: http.IncomingMessage,
+    client: net.Socket,
+    head: Buffer,
+  ): Promise<void> {
+    let upstream: net.Socket | null = null
+    try {
+      const target = this.requestTargetURL(request)
+      if (target.protocol !== "http:") {
+        this.rejectSocket(client, 400, "Upgrade forwarding only supports http:// targets")
+        return
+      }
+      const targetHost = target.hostname.replace(/^\[|\]$/g, "")
+      const targetPort = target.port ? Number(target.port) : 80
+      let path: string
+      let proxyAuthorization: string | null = null
+      let leftover: Buffer = Buffer.alloc(0)
+
+      if (this.proxy.kind === "socks5" || this.proxy.kind === "socks5h") {
+        const tunnel = await openSocksTunnel(
+          this.proxy,
+          targetHost,
+          targetPort,
+          this.connectTimeoutMs,
+          this.handshakeTimeoutMs,
+          (opened) => this.track(opened),
+        )
+        upstream = tunnel.socket
+        leftover = tunnel.leftover
+        upstream.resume()
+        path = `${target.pathname || "/"}${target.search}`
+      } else {
+        upstream =
+          this.proxy.kind === "https"
+            ? await connectTLS(
+                this.proxy.host,
+                this.proxy.port,
+                this.connectTimeoutMs,
+                "TLS connection to upstream proxy",
+              )
+            : await connectTCP(
+                this.proxy.host,
+                this.proxy.port,
+                this.connectTimeoutMs,
+                "Connection to upstream proxy",
+              )
+        this.track(upstream)
+        proxyAuthorization = this.proxy.authorization
+        path = target.toString()
+      }
+
+      if (this.closed || client.destroyed) {
+        upstream.destroy()
+        client.destroy()
+        return
+      }
+
+      const raw = buildUpgradeRequest(request, target, path, proxyAuthorization)
+      upstream.write(raw)
+      if (head.length > 0) upstream.write(head)
+      if (leftover.length > 0) client.write(leftover)
+      this.pipeTunnel(client, upstream)
+    } catch (error) {
+      upstream?.destroy()
+      this.logFailure("bridge upgrade failed", error)
+      this.rejectSocket(client, 502, "Upstream proxy connection failed")
+    }
   }
 
   private handleConnect(

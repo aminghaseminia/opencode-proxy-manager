@@ -86,6 +86,24 @@ export async function startHttpOrigin(host = "127.0.0.1"): Promise<HttpOriginSer
     socket.on("error", () => undefined)
   })
 
+  server.on("upgrade", (request, socket, head) => {
+    requests.push({
+      method: request.method ?? "GET",
+      url: request.url ?? "/",
+      headers: request.headers,
+    })
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Connection: Upgrade\r\n" +
+        "Upgrade: websocket\r\n\r\n",
+    )
+    if (head.length > 0) socket.write(head)
+    socket.on("error", () => undefined)
+    socket.on("data", (chunk: Buffer) => {
+      if (!socket.destroyed) socket.write(chunk)
+    })
+  })
+
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
     server.listen(0, host, () => {
