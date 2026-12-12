@@ -28,7 +28,7 @@
  */
 import { spawn, execFileSync } from "node:child_process"
 import { once } from "node:events"
-import { createServer } from "node:http"
+import { createServer, request as httpRequest } from "node:http"
 import net from "node:net"
 import fs from "node:fs"
 import os from "node:os"
@@ -110,7 +110,49 @@ function MockProvider() {
         let body = ""
         req.on("data", (chunk) => (body += chunk))
         req.on("end", () => {
-          requests.push({ time: Date.now(), method: req.method, url: req.url })
+          const url = (req.url ?? "/").split("?")[0]
+          requests.push({ time: Date.now(), method: req.method, url })
+          let payload = {}
+          try {
+            payload = body ? JSON.parse(body) : {}
+          } catch {}
+          if (req.method === "GET" && url === "/v1/models") {
+            res.writeHead(200, { "content-type": "application/json" })
+            res.end(
+              JSON.stringify({
+                object: "list",
+                data: [{ id: "mock-model", object: "model", created: 1, owned_by: "mock" }],
+              }),
+            )
+            return
+          }
+          if (payload.stream === true) {
+            res.writeHead(200, {
+              "content-type": "text/event-stream",
+              "cache-control": "no-cache",
+              connection: "keep-alive",
+            })
+            const base = {
+              id: "chatcmpl-mock",
+              object: "chat.completion.chunk",
+              created: 1,
+              model: "mock-model",
+            }
+            res.write(
+              `data: ${JSON.stringify({
+                ...base,
+                choices: [{ index: 0, delta: { role: "assistant", content: "pong" }, finish_reason: null }],
+              })}\n\n`,
+            )
+            res.write(
+              `data: ${JSON.stringify({
+                ...base,
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+              })}\n\n`,
+            )
+            res.end()
+            return
+          }
           res.writeHead(200, { "content-type": "application/json" })
           res.end(
             JSON.stringify({
@@ -142,28 +184,95 @@ function MockProvider() {
   }
 }
 
-/** A CONNECT-forwarding proxy that logs connections. Killable via close(). */
+/**
+ * A logging HTTP forward proxy. Handles absolute-form requests (plain HTTP
+ * providers) and CONNECT tunnels (HTTPS providers), counting both so the
+ * scenarios can assert traffic really went through the proxy. Killable via
+ * close().
+ */
 function LoggingProxy(log) {
   const sockets = new Set()
-  const server = net.createServer((client) => {
-    sockets.add(client)
-    client.on("close", () => sockets.delete(client))
-    client.once("data", (first) => {
-      const line = first.toString("ascii").split("\r\n")[0]
-      const match = /^CONNECT ([^:]+):(\d+)/.exec(line ?? "")
-      if (!match) {
-        client.end("HTTP/1.1 400 Bad Request\r\n\r\n")
-        return
+  const track = (socket) => {
+    sockets.add(socket)
+    socket.once("close", () => sockets.delete(socket))
+    return socket
+  }
+  const server = createServer((request, response) => {
+    track(request.socket)
+    const raw = request.url ?? ""
+    let target
+    try {
+      target = /^https?:\/\//i.test(raw)
+        ? new URL(raw)
+        : new URL(`http://${request.headers.host ?? "unknown"}${raw.startsWith("/") ? raw : `/${raw}`}`)
+    } catch {
+      response.writeHead(400, { "content-type": "text/plain" })
+      response.end("Bad Request")
+      return
+    }
+    if (target.protocol !== "http:") {
+      response.writeHead(400, { "content-type": "text/plain" })
+      response.end("Plain HTTP forwarding only supports http:// targets")
+      return
+    }
+    log.push(`HTTP ${request.method} ${target.toString()}`)
+    const headers = { ...request.headers }
+    for (const key of [
+      "proxy-authorization",
+      "proxy-connection",
+      "connection",
+      "keep-alive",
+      "te",
+      "trailer",
+      "transfer-encoding",
+      "upgrade",
+    ]) {
+      delete headers[key]
+    }
+    headers.host = target.host
+    const upstream = httpRequest(
+      {
+        host: target.hostname,
+        family: 4,
+        port: target.port ? Number(target.port) : 80,
+        method: request.method,
+        path: `${target.pathname}${target.search}`,
+        headers,
+      },
+      (incoming) => {
+        response.writeHead(incoming.statusCode ?? 502, incoming.headers)
+        incoming.pipe(response)
+      },
+    )
+    upstream.on("error", () => {
+      if (!response.headersSent) {
+        response.writeHead(502, { "content-type": "text/plain" })
+        response.end("Bad Gateway")
+      } else {
+        response.destroy()
       }
-      log.push(line)
-      const target = net.connect(Number(match[2]), match[1], () => {
-        client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
-        client.pipe(target)
-        target.pipe(client)
-      })
-      target.on("error", () => client.destroy())
-      client.on("error", () => target.destroy())
     })
+    request.pipe(upstream)
+  })
+  server.on("connect", (request, client, head) => {
+    track(client)
+    client.pause()
+    const line = `CONNECT ${request.url ?? ""}`
+    log.push(line)
+    const match = /^CONNECT ([^:]+):(\d+)/.exec(request.url ?? "")
+    if (!match) {
+      client.end("HTTP/1.1 400 Bad Request\r\n\r\n")
+      return
+    }
+    const target = track(net.connect(Number(match[2]), match[1], () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+      if (head.length > 0) target.write(head)
+      client.pipe(target)
+      target.pipe(client)
+    }))
+    client.resume()
+    target.on("error", () => client.destroy())
+    client.on("error", () => target.destroy())
   })
   return {
     async listen() {
@@ -448,8 +557,9 @@ function craftImpossibleState(stateDbPath) {
     probe: "api.openai.com:443",
   })
   const sql =
-    `INSERT INTO kv (key, value) VALUES ('${key}', '${value}') ` +
-    "ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+    `INSERT INTO kv (key, value, time_created, time_updated) VALUES ('${key}', '${value}', ` +
+    `${Date.now()}, ${Date.now()}) ` +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, time_updated = excluded.time_updated;"
   try {
     execFileSync("sqlite3", [stateDbPath, sql], { stdio: "pipe" })
     return key
@@ -505,12 +615,12 @@ async function main() {
       const added = await harness.rpc("add", { url: `http://127.0.0.1:${proxyPort}`, name: "dies", use: true })
       record(scenario, "add+use proxy succeeds", Boolean(added?.id), `id=${added?.id}`)
 
-      const status1 = await harness.rpc("status")
+      const status1 = (await harness.rpc("status")).status
       record(
         scenario,
         "proxy enabled and active",
-        status1.enabled === true && status1.activeID === added.id,
-        `enabled=${status1.enabled} active=${status1.activeID}`,
+        status1?.enabled === true && status1?.activeID === added.id,
+        `enabled=${status1?.enabled} active=${status1?.activeID}`,
       )
 
       const before = provider.count()
@@ -573,12 +683,12 @@ async function main() {
       if (key) {
         await harness.startServer()
 
-        const status = await harness.rpc("status")
+        const status = (await harness.rpc("status")).status
         record(
           scenario,
           "impossible state normalized to disabled (enabled=false)",
-          status.enabled === false,
-          `enabled=${status.enabled} activeID=${status.activeID} proxies=${status.proxies?.length ?? 0}`,
+          status?.enabled === false,
+          `enabled=${status?.enabled} activeID=${status?.activeID} proxies=${status?.proxies?.length ?? 0}`,
         )
 
         const before = provider.count()
@@ -594,7 +704,7 @@ async function main() {
         record(
           scenario,
           "S2 verdict",
-          run.code === 0 && wentDirect && status.enabled === false,
+          run.code === 0 && wentDirect && status?.enabled === false,
           "enabled cannot be true without an active proxy; normalized to disabled, direct traffic allowed",
         )
       }
@@ -617,12 +727,12 @@ async function main() {
         `id=${added?.id}`,
       )
 
-      const status = await harness.rpc("status")
+      const status = (await harness.rpc("status")).status
       record(
         scenario,
         "unreachable proxy is active and bridge started",
-        status.enabled === true && status.bridgePort != null,
-        `enabled=${status.enabled} bridgePort=${status.bridgePort}`,
+        status?.enabled === true && status?.bridgePort != null,
+        `enabled=${status?.enabled} bridgePort=${status?.bridgePort}`,
       )
 
       const before = provider.count()
